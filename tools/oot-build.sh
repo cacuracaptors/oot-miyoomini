@@ -133,7 +133,7 @@ OBJCOPY="$OBJCOPY" python3 "$PORT/tools/oot-ovl.py" "$OOT" "$OBJ" "$OUT/game_fil
 $CC -c "$GEN/port_ovl.c" -o "$GEN/port_ovl.o" -O2 -w 2>> "$OUT/compile_fail.txt" \
     || echo "FALHOU gen/port_ovl.c" >> "$OUT/compile_fail.txt"
 
-echo "[3/6] compilando a camada de plataforma e o programa principal..."
+echo "[3/6] compilando a camada de plataforma e o programa principal...${GFX_CC:+ (desenho com: $GFX_CC)}"
 # no ARM: a camada do aparelho (port/miyoo: tela, botoes, som, bateria) e as opcoes do Cortex-A7
 DEV_SRC=""
 DEV_FLAGS=""
@@ -145,7 +145,10 @@ if [ "$HOST32" != 1 ]; then
 fi
 for f in "$PORT"/platform/*.c "$PORT"/port/*.c "$PORT"/port/gfx/*.c "$PORT"/port/audio/*.c $DEV_SRC; do
     b=$(basename "$f" .c)
-    $CC -c "$f" -o "$PLAT/$b.o" -std=gnu99 -O2 -g1 -Wall -ffp-contract=off -D_LANGUAGE_C -DF3DEX_GBI_2 $DEV_FLAGS \
+    cc=$CC
+    # GFX_CC: outro compilador so para o desenho (port/gfx; testes, ex.: o clang com a sysroot da toolchain do Miyoo)
+    case "$f" in "$PORT"/port/gfx/*) [ -n "$GFX_CC" ] && cc=$GFX_CC ;; esac
+    $cc -c "$f" -o "$PLAT/$b.o" -std=gnu99 -O2 -g1 -Wall -ffp-contract=off -D_LANGUAGE_C -DF3DEX_GBI_2 $DEV_FLAGS \
         -I"$PORT/platform" -I"$PORT/port" -idirafter "$OOT/include" 2> "$LOG/platform_$b.txt" \
         || echo "FALHOU $f" >> "$OUT/compile_fail.txt"
 done

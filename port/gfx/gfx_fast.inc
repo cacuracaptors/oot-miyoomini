@@ -1842,10 +1842,22 @@ static inline __attribute__((always_inline)) void sampf_tpl(const FastTex *u, co
         }
         /* celula: x = N*(a+1) + ((si >> (5 - pfs)) & (N - 1)), y igual; endereco = pf + 4*(y*pfw + x) */
         /* PFS fixo em cada versao: deslocamentos imediatos; vsli = ((a+1) << PFS) | (bits baixos da fracao) */
+#ifdef __clang__
+        /* (o clang exige numero literal nos deslocamentos _n dos intrinsics, mesmo com a funcao sempre expandida: aqui
+         * a mesma conta com deslocamentos em registrador) */
+        {
+            const int32x4_t up = vdupq_n_s32(PFS), dn = vdupq_n_s32(PFS - 5), low = vdupq_n_s32((1 << PFS) - 1);
+            a0 = vorrq_s32(vshlq_s32(vaddq_s32(a0, one), up), vandq_s32(vshlq_s32(si0, dn), low));
+            a1 = vorrq_s32(vshlq_s32(vaddq_s32(a1, one), up), vandq_s32(vshlq_s32(si1, dn), low));
+            b0 = vorrq_s32(vshlq_s32(vaddq_s32(b0, one), up), vandq_s32(vshlq_s32(ti0, dn), low));
+            b1 = vorrq_s32(vshlq_s32(vaddq_s32(b1, one), up), vandq_s32(vshlq_s32(ti1, dn), low));
+        }
+#else
         a0 = vsliq_n_s32(vshrq_n_s32(si0, 5 - PFS), vaddq_s32(a0, one), PFS);
         a1 = vsliq_n_s32(vshrq_n_s32(si1, 5 - PFS), vaddq_s32(a1, one), PFS);
         b0 = vsliq_n_s32(vshrq_n_s32(ti0, 5 - PFS), vaddq_s32(b0, one), PFS);
         b1 = vsliq_n_s32(vshrq_n_s32(ti1, 5 - PFS), vaddq_s32(b1, one), PFS);
+#endif
         {
             gather8(vaddq_u32(vpf, vreinterpretq_u32_s32(vshlq_n_s32(vmlaq_s32(a0, b0, vpfw), 2))),
                     vaddq_u32(vpf, vreinterpretq_u32_s32(vshlq_n_s32(vmlaq_s32(a1, b1, vpfw), 2))), out);

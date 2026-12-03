@@ -49,7 +49,8 @@ int port_opt_atalho_roupa = 1;   /* SELECT+direita/esquerda troca botas/tunica *
 int port_opt_inverter_mira = 1;  /* primeira pessoa: para cima olha para cima */
 int port_opt_mira_suave = 1;     /* primeira pessoa: aceleracao no direcional */
 int port_opt_caixas_opacas = 0;  /* caixas de dialogo e minimapa sem transparencia */
-int port_opt_espelho = 0;        /* tela pelo chip 2D espelhada nos 2 eixos em vez de girada 180 (video_miyoo.c) */
+int port_opt_espelho = 1;        /* tela pelo chip 2D espelhada nos 2 eixos em vez de girada 180 (video_miyoo.c; lote 271:
+                                  * copia 5,6 -> 3,5 ms por imagem, resolucao media 528 -> 539 na mesma jogada) */
 int port_opt_retro_brightness_base = -1; /* brilho de antes do filtro retro (menu_miyoo.c); -1 = nenhum */
 int port_opt_halo_folga = 600;   /* folga do teste de profundidade dos halos de luz (z do jogo, 15.3) */
 /* melhorias do Ship of Harkinian (tools/oot-patch-soh.py) */
@@ -626,7 +627,7 @@ static const struct {
     { "Graphics", "lens_flare", "", &port_opt_lens_flare,
       "1 = the sun's lens flare (the colored circles and the glare when looking at the sun) like the original; 0 = off (lighter: when the sun shows they cover a good part of the screen with transparency)" },
     { "Performance", "screen_mirror", "", &port_opt_espelho,
-      "1 = the 2D accelerator turns the image for the screen by flipping it on both axes instead of rotating it 180 degrees (the same picture); 0 = rotate (default)" },
+      "1 = the 2D accelerator turns the image for the screen by flipping it on both axes instead of rotating it 180 degrees: the same picture, and the copy to the screen takes about 2 ms less (default); 0 = rotate" },
     { "Graphics", "crack_fill", "", &gx_crackfill,
       "1 = 1-2 pixel cracks between two pieces of scenery (light dots flickering where they meet, e.g. the trees and the cliff in the intro, under the log tunnel) are filled with the neighboring pixel, as the console's video output hides them (default; a few pixels a frame); 0 = left open" },
     { "Graphics", "hd_title_logo", "", &port_opt_hd_logo,
