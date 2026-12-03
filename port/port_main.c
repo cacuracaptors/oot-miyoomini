@@ -760,6 +760,12 @@ int main(int argc, char** argv) {
         void port_replay_init(void); /* port/replay.c: gravacao/repeticao de uma jogada (OOT_PAD_RECORD / OOT_PAD_PLAY) */
         port_replay_init();
     }
+#ifdef TARGET_MIYOO
+    {
+        void miyoo_video_options_ready(void); /* miyoo/video_miyoo.c: opcao screen_mirror */
+        miyoo_video_options_ready();
+    }
+#endif
     {
         /* teste (opcoes test_warp e test_warp_adult, Diagnostics): o mesmo que --warp N [--adulto], sem mexer no
          * roteiro que abre o jogo. O save de teste fica num arquivo proprio (os saves do jogador nao sao tocados) e

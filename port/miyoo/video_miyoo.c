@@ -2343,6 +2343,29 @@ static void* flip_proc(void* arg) {
 
 static int video_inited;
 
+/* port_main.c, logo depois de ler o options.txt (a tela abre antes): a opcao screen_mirror troca o giro de 180 graus pelo
+ * espelho nos 2 eixos (o teste do chip escolhe de novo, na ordem pedida) */
+void miyoo_video_options_ready(void) {
+#ifdef HAVE_MI_GFX
+    extern int port_opt_espelho; /* port_options.c */
+    const int mirrored = hw_mirror == E_MI_GFX_MIRROR_BOTH;
+    if (!hw_ok || (port_opt_espelho != 0) == mirrored) {
+        return;
+    }
+    if (!hw_selftest()) {
+        fprintf(stderr, "video: o novo teste do MI_GFX falhou (screen_mirror)\n");
+        return;
+    }
+    if (ge_ok && !ge_selftest()) {
+        ge_ok = 0;
+        fprintf(stderr, "video: 2D pelo MI_GFX desligado (o teste falhou com a tela %s)\n",
+                hw_mirror == E_MI_GFX_MIRROR_BOTH ? "espelhada" : "girada");
+    }
+    fprintf(stderr, "video: copia para a tela pelo MI_GFX agora com %s (opcao screen_mirror)\n",
+            hw_rotate == E_MI_GFX_ROTATE_180 ? "giro 180" : "espelho");
+#endif
+}
+
 void miyoo_video_init(void) {
     if (video_inited) {
         return;
