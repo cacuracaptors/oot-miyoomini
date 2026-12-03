@@ -1335,6 +1335,46 @@ patch_file("src/code/title_setup.c", [
      "    }\n"),
 ])
 
+# 7c) teste: gravacao e repeticao de uma jogada quadro a quadro (port/replay.c, OOT_PAD_RECORD / OOT_PAD_PLAY), para
+#     medir o desempenho sempre na mesma jogada. O controle entra no jogo pelo padmgr; com a gravacao ou a repeticao
+#     ligada, os numeros aleatorios comecam do mesmo valor e as leituras da ROM "em segundo plano" terminam na hora.
+patch_file("src/code/padmgr.c", [
+    ("gravacao/repeticao da jogada",
+     "            inputOut->press.stick_y += (s8)(inputOut->cur.stick_y - inputOut->prev.stick_y);\n"
+     "        }\n    }\n\n    PadMgr_UnlockPadData(padMgr);\n}\n",
+     "            inputOut->press.stick_y += (s8)(inputOut->cur.stick_y - inputOut->prev.stick_y);\n"
+     "        }\n    }\n\n    PadMgr_UnlockPadData(padMgr);\n"
+     "    {\n        void Port_PadHook(void* input, int gameRequest); /* port/replay.c */\n\n"
+     "        Port_PadHook(&inputs[0], gameRequest);\n    }\n}\n"),
+])
+patch_file("src/code/z_play.c", [
+    ("semente fixa na gravacao/repeticao",
+     "    Rand_Seed((u32)osGetTime());\n",
+     "    {\n        unsigned int Port_PadSeed(unsigned int seed); /* port/replay.c */\n\n"
+     "        Rand_Seed(Port_PadSeed((u32)osGetTime()));\n    }\n"),
+])
+patch_file("src/boot/z_std_dma.c", [
+    ("leitura na hora na gravacao/repeticao",
+     "    osSendMesg(&sDmaMgrMsgQueue, (OSMesg)req, OS_MESG_BLOCK);\n    return 0;\n}\n",
+     "    {\n        int Port_PadDmaSync(int lock); /* port/replay.c */\n\n"
+     "        if (Port_PadDmaSync(1)) { /* port: gravacao/repeticao de uma jogada: termina na hora */\n"
+     "            DmaMgr_ProcessRequest(req);\n"
+     "            Port_PadDmaSync(0);\n"
+     "            if (req->notifyQueue != NULL) {\n"
+     "                osSendMesg(req->notifyQueue, req->notifyMsg, OS_MESG_NOBLOCK);\n"
+     "            }\n"
+     "            return 0;\n"
+     "        }\n    }\n"
+     "    osSendMesg(&sDmaMgrMsgQueue, (OSMesg)req, OS_MESG_BLOCK);\n    return 0;\n}\n"),
+])
+patch_file("src/libc64/qrand.c", [
+    ("estado dos numeros aleatorios (log da repeticao)",
+     "void Rand_Seed(u32 seed) {\n    sRandInt = seed;\n}\n",
+     "void Rand_Seed(u32 seed) {\n    sRandInt = seed;\n}\n\n"
+     "unsigned int Port_RandPeek(void) { /* port/replay.c: a jogada repetida confere com a gravada */\n"
+     "    return sRandInt;\n}\n"),
+])
+
 # graph.c: antes de comecar a montar um quadro novo na memoria (GfxPool) do quadro de 2 atras, espera o
 # desenho adiado dele acabar (a imagem desenhada depois de o jogo saber que a tarefa acabou le aquela
 # memoria: lista de desenho, matrizes, vertices; ver gfx_hook.c).

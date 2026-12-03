@@ -8,6 +8,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef TARGET_MIYOO
 #include <fcntl.h>
@@ -48,6 +49,7 @@ int port_opt_atalho_roupa = 1;   /* SELECT+direita/esquerda troca botas/tunica *
 int port_opt_inverter_mira = 1;  /* primeira pessoa: para cima olha para cima */
 int port_opt_mira_suave = 1;     /* primeira pessoa: aceleracao no direcional */
 int port_opt_caixas_opacas = 0;  /* caixas de dialogo e minimapa sem transparencia */
+int port_opt_espelho = 0;        /* tela pelo chip 2D espelhada nos 2 eixos em vez de girada 180 (video_miyoo.c) */
 int port_opt_retro_brightness_base = -1; /* brilho de antes do filtro retro (menu_miyoo.c); -1 = nenhum */
 int port_opt_halo_folga = 600;   /* folga do teste de profundidade dos halos de luz (z do jogo, 15.3) */
 /* melhorias do Ship of Harkinian (tools/oot-patch-soh.py) */
@@ -622,6 +624,8 @@ static const struct {
       "1 = surfaces that blend two textures (moving walls and floor of Zora's Domain, waterfalls) read them on every other pixel and each point is used for the pixel next to it too: lighter there, may look a bit softer (default); 0 = every pixel, like the original" },
     { "Graphics", "lens_flare", "", &port_opt_lens_flare,
       "1 = the sun's lens flare (the colored circles and the glare when looking at the sun) like the original; 0 = off (lighter: when the sun shows they cover a good part of the screen with transparency)" },
+    { "Performance", "screen_mirror", "", &port_opt_espelho,
+      "1 = the 2D accelerator turns the image for the screen by flipping it on both axes instead of rotating it 180 degrees (the same picture); 0 = rotate (default)" },
     { "Graphics", "crack_fill", "", &gx_crackfill,
       "1 = 1-2 pixel cracks between two pieces of scenery (light dots flickering where they meet, e.g. the trees and the cliff in the intro, under the log tunnel) are filled with the neighboring pixel, as the console's video output hides them (default; a few pixels a frame); 0 = left open" },
     { "Graphics", "hd_title_logo", "", &port_opt_hd_logo,
@@ -802,9 +806,43 @@ const char* port_option_help(const char* name) {
     return "";
 }
 
+/* testes (A/B): OOT_OPT="nome=valor,nome=valor" troca opcoes so nesta execucao, sem mudar o options.txt (ao gravar o
+ * arquivo, essas opcoes vao com o valor que estava nele) */
+#define ENV_MAX 16
+static int g_envIdx[ENV_MAX], g_envFile[ENV_MAX], g_envN;
+
+static void env_overrides(void) {
+    const char* e = getenv("OOT_OPT");
+    while (e != NULL && *e) {
+        char name[64];
+        int v, i, n = 0;
+        if (sscanf(e, " %63[a-z0-9_] = %d%n", name, &v, &n) == 2 && n > 0) {
+            for (i = 0; i < NOPTS; i++) {
+                if (!strcmp(name, k_opts[i].name) && g_envN < ENV_MAX) {
+                    g_envIdx[g_envN] = i;
+                    g_envFile[g_envN] = *k_opts[i].var;
+                    g_envN++;
+                    *k_opts[i].var = v;
+                    fprintf(stderr, "opcoes: %s = %d so nesta execucao (OOT_OPT)\n", name, v);
+                }
+            }
+        }
+        e = strchr(e, ',');
+        e = e ? e + 1 : NULL;
+    }
+}
+
 /* grava o options.txt com os valores atuais (ex.: brilho trocado no jogo com SELECT+cima) */
 void port_options_save(void) {
+    int i, cur[ENV_MAX];
+    for (i = 0; i < g_envN; i++) {
+        cur[i] = *k_opts[g_envIdx[i]].var;
+        *k_opts[g_envIdx[i]].var = g_envFile[i];
+    }
     write_default(g_optPath);
+    for (i = 0; i < g_envN; i++) {
+        *k_opts[g_envIdx[i]].var = cur[i];
+    }
 }
 
 /* Os padroes de fabrica das opcoes do menu (General, Controls, Enhancements, Cheats, Graphics): as escolhas do
@@ -1146,6 +1184,7 @@ void port_options_load(const char* path) {
                 g_oldJump, g_oldJumpB, g_oldSlow);
     }
     write_default(path); /* reescreve com os valores lidos: opcoes novas aparecem no arquivo */
+    env_overrides();
     {
         extern void gx_hr_sync_opts(void); /* gfx_hires.c: resolucao em uso (filtro retro) */
         gx_hr_sync_opts();

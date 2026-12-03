@@ -55,7 +55,8 @@ if [ "$1" = "--one" ]; then
     src=$f
     [ -f "$TREE/$f" ] && src="$TREE/$f"   # versao ajustada, se existir
     o=$OBJ/$(echo "$f" | tr '/' '_' | sed 's/\.c$/.o/')
-    if ! $CC -c "$src" -o "$o" -O2 -w -fno-strict-aliasing -fwrapv -fno-common -nostdinc -fno-builtin -funsigned-char \
+    # GAME_CFLAGS: opcoes extras do compilador so para o codigo do jogo (testes; ex.: GAME_CFLAGS="-mcpu=cortex-a7")
+    if ! $CC -c "$src" -o "$o" -O2 $GAME_CFLAGS -w -fno-strict-aliasing -fwrapv -fno-common -nostdinc -fno-builtin -funsigned-char \
         -std=gnu90 -D_LANGUAGE_C -DCOMPILER_GCC -DNON_MATCHING -DAVOID_UB -DPLATFORM_N64=1 -DPLATFORM_GC=0 \
         -DPLATFORM_IQUE=0 -DOOT_VERSION=NTSC_1_1 -DOOT_REVISION=1 -DOOT_REGION=REGION_US \
         -DLIBULTRA_VERSION=LIBULTRA_VERSION_I -DLIBULTRA_PATCH=1 -DDEBUG_FEATURES=0 -DNDEBUG -DF3DEX_GBI_2 \
@@ -80,7 +81,7 @@ rm -f "$OBJ"/*.o "$LOG"/*.txt "$GEN"/* "$PLAT"/*.o "$OUT"/link*.log "$OUT"/link.
 echo "[1/6] preparando a arvore do port (cabecalhos + arquivos ajustados)..."
 python3 "$PORT/tools/oot-patch.py" "$OOT" "$TREE" || exit 1
 
-echo "[2/6] compilando o jogo (pode demorar alguns minutos)..."
+echo "[2/6] compilando o jogo (pode demorar alguns minutos)...${GAME_CFLAGS:+ opcoes extras: $GAME_CFLAGS}"
 cd "$OOT" || exit 1
 # lista = objetos que o proprio build da ROM usou, menos o que o port substitui:
 #  - n64dd/libleo (64DD), gcc_fix/libgcc (so MIPS), libc/ (memset etc: usa a glibc)

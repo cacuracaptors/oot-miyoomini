@@ -757,6 +757,10 @@ int main(int argc, char** argv) {
 
     port_options_load("options.txt"); /* (antes do cartucho: as mensagens das telas saem na lingua escolhida) */
     {
+        void port_replay_init(void); /* port/replay.c: gravacao/repeticao de uma jogada (OOT_PAD_RECORD / OOT_PAD_PLAY) */
+        port_replay_init();
+    }
+    {
         /* teste (opcoes test_warp e test_warp_adult, Diagnostics): o mesmo que --warp N [--adulto], sem mexer no
          * roteiro que abre o jogo. O save de teste fica num arquivo proprio (os saves do jogador nao sao tocados) e
          * os estados salvos ficam desligados (savestate.c). */

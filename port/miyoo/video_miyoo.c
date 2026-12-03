@@ -546,8 +546,13 @@ static int hw_selftest(void) {
     MI_PHY ps = 0, pd = 0;
     void *vs = NULL, *vd = NULL;
     int ok = 0, t, i;
-    static const int tries[2][2] = { { E_MI_GFX_ROTATE_180, E_MI_GFX_MIRROR_NONE },
-                                     { E_MI_GFX_ROTATE_0, E_MI_GFX_MIRROR_BOTH } };
+    static const int k_tries[2][2] = { { E_MI_GFX_ROTATE_180, E_MI_GFX_MIRROR_NONE },
+                                       { E_MI_GFX_ROTATE_0, E_MI_GFX_MIRROR_BOTH } };
+    /* opcao screen_mirror: espelhar nos 2 eixos (a mesma imagem do giro de 180) primeiro; no DraStic o chip levou
+     * 1-1,5 ms em vez de 2-3 ms na tela grande (02/12/2026) */
+    extern int port_opt_espelho; /* port_options.c */
+    const int first = port_opt_espelho ? 1 : 0;
+    const int tries[2][2] = { { k_tries[first][0], k_tries[first][1] }, { k_tries[!first][0], k_tries[!first][1] } };
     uint16_t* src;
     if (mi.MmaAlloc(NULL, 4096, &ps) || mi.MmaAlloc(NULL, 4096, &pd)) {
         fprintf(stderr, "video: teste do MI_GFX: MMA_Alloc falhou\n");
@@ -648,6 +653,10 @@ static int ge_blit(MI_PHY src, int pw, int ph, const MI_GFX_Rect_t* sr, MI_PHY d
     opt.eDstDfbBldOp = E_MI_GFX_DFB_BLD_INVSRCALPHA;
     opt.eMirror = E_MI_GFX_MIRROR_NONE;
     opt.eRotate = (MI_GFX_Rotate_e)rotate;
+    if (rotate == E_MI_GFX_ROTATE_180 && hw_mirror == E_MI_GFX_MIRROR_BOTH) {
+        opt.eRotate = E_MI_GFX_ROTATE_0; /* (opcao screen_mirror: a tela tambem sai espelhada, ver hw_selftest) */
+        opt.eMirror = E_MI_GFX_MIRROR_BOTH;
+    }
     opt.eDFBBlendFlag = E_MI_GFX_DFB_BLEND_ALPHACHANNEL;
     {
         int r;
@@ -879,7 +888,7 @@ static void ge_draw(const void* key, int back, int imgW, int imgH) {
             dr.s32Xpos = PANEL_W - dr.s32Xpos - (int)dr.u32Width;
             dr.s32Ypos = PANEL_H - dr.s32Ypos - (int)dr.u32Height;
         }
-        if (ge_blit(ge_phys[part] + it[i].off, it[i].pw, it[i].ph, &sr, page, PANEL_W, PANEL_H, &dr, hw_rotate, &fence) == 0) {
+        if (ge_blit(ge_phys[part] + it[i].off, it[i].pw, it[i].ph, &sr, page, PANEL_W, PANEL_H, &dr, E_MI_GFX_ROTATE_180, &fence) == 0) {
             done++;
         }
     }
@@ -1261,8 +1270,9 @@ static int hw_init(void) {
         }
     }
     rt_reserve(); /* (a faixa do filtro retro, antes do resto pegar a memoria do chip 2D) */
-    if (hw_rotate == E_MI_GFX_ROTATE_180 && hw_mirror == E_MI_GFX_MIRROR_NONE) {
-        ge_init();
+    if ((hw_rotate == E_MI_GFX_ROTATE_180 && hw_mirror == E_MI_GFX_MIRROR_NONE) ||
+        (hw_rotate == E_MI_GFX_ROTATE_0 && hw_mirror == E_MI_GFX_MIRROR_BOTH)) {
+        ge_init(); /* (ge_blit troca o giro pelo espelho quando a tela sai espelhada) */
     } else {
         fprintf(stderr, "video: 2D pelo MI_GFX desligado (a tela so sai espelhada)\n");
     }
@@ -2106,6 +2116,10 @@ static void* flip_proc(void* arg) {
                 const unsigned gap = g_vsync - g_rLastV;
                 g_rHist[gap >= 4 ? 4 : gap]++;
                 g_rLastV = g_vsync;
+                {
+                    extern void Port_RpShown(unsigned gap, unsigned late, double copyMs); /* port/replay.c */
+                    Port_RpShown(gap, g_rLate >= lateSeen ? g_rLate - lateSeen : g_rLate, t1 - t0);
+                }
                 gfx_trace('V', (int)gap, (int)(g_rLate >= lateSeen ? g_rLate - lateSeen : g_rLate), (float)(t1 - t0), 0, 0, 0, 0);
                 lateSeen = g_rLate;
             }

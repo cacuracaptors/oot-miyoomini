@@ -896,6 +896,11 @@ void gx_hr_pass_begin(void) {
     g_inBegin = 0;
 }
 
+/* largura da imagem 3D do desenho atual (port/replay.c, medidas de uma jogada repetida) */
+int gx_hr_pass_w(void) {
+    return g_passW;
+}
+
 void gx_hr_pass_end(double ms) {
     int i, lvMax = 0;
     if (g_tOn) {

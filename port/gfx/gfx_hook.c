@@ -484,6 +484,11 @@ static const uint16_t *interp_pass_to(uint16_t *dst, uint32_t dl, volatile int *
         g_ist.helper += (double)(gx_helper_ns - h0) / 1e6;
         g_ist.wait += (double)(gx_wait_ns - w0) / 1e6;
         interp_stat(ms);
+        {
+            extern int gx_hr_pass_w(void);         /* gfx_hires.c */
+            extern void Port_RpDraw(double ms, int w); /* port/replay.c: medidas de uma jogada repetida */
+            Port_RpDraw(ms, gx_hr_pass_w());
+        }
         PT_EV(PT_FRAME, step < 0.4f ? 1 : step < 0.7f ? 2 : defd ? 4 : g_fall ? 5 : 3);
         gfx_trace('P', step < 0.4f ? 1 : step < 0.7f ? 2 : defd ? 4 : g_fall ? 5 : 3, (int)gx.nTriDrawn, (float)ms,
                   (float)((double)(thread_cpu_ns() - c0) / 1e6), (float)((double)(gx_helper_ns - h0) / 1e6),

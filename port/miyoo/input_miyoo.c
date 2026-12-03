@@ -52,6 +52,12 @@ static signed char slow_axis(float c) {
     return (signed char)(c > 0 ? lrintf(c) + 7 : lrintf(c) - 7);
 }
 extern int port_opt_manual_jump, port_input_jump, port_input_frames, port_jump_stamp, port_jump_mode;
+/* gravacao/repeticao de uma jogada (port/replay.c): o pulo manual e o SELECT+A vao para la, e o quadro do jogo os passa
+ * adiante (na repeticao, os gravados) */
+extern int port_pad_mode;
+extern volatile int port_pad_live_jump, port_pad_live_select_a;
+#define SET_JUMP(v) do { const int v_ = (v); if (port_pad_mode) { port_pad_live_jump = v_; } else { port_input_jump = v_; } } while (0)
+#define SET_SELECT_A(v) do { const int v_ = (v); if (port_pad_mode) { port_pad_live_select_a = v_; } else { port_input_select_a = v_; } } while (0)
 
 enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_A, K_B, K_X, K_Y, K_L1, K_R1, K_L2, K_R2, K_START, K_SELECT, K_MENU, K_COUNT };
 
@@ -391,7 +397,7 @@ static void read_pads(OSContPad pads[4]) {
                 inPlay = 0;
             }
         }
-        port_input_jump = (act & (1u << ACT_JUMP)) && inPlay;
+        SET_JUMP((act & (1u << ACT_JUMP)) && inPlay);
         if ((act & (1u << ACT_JUMP)) && !inPlay) b |= PORT_BTN_B;
         if (act & (1u << ACT_A)) b |= PORT_BTN_A;
         if (act & (1u << ACT_B)) b |= PORT_BTN_B;
@@ -478,7 +484,7 @@ static void read_pads(OSContPad pads[4]) {
             }
             dx = dy = 0;
         }
-        port_input_select_a = sel && held[K_A];
+        SET_SELECT_A(sel && held[K_A]);
         if (now < l_until) b |= PORT_BTN_L;
     }
     {
@@ -505,7 +511,7 @@ static void read_pads(OSContPad pads[4]) {
             if (held[K_L1] || held[K_L2]) b |= PORT_BTN_Z;
             if (held[K_R1] || held[K_R2]) b |= PORT_BTN_R;
             dx = dy = 0;
-            port_input_jump = 0; /* (o B nao pula) */
+            SET_JUMP(0); /* (o B nao pula) */
             if (sIsOcarinaInputEnabled && held[K_START]) {
                 b = (b & ~PORT_BTN_START) | PORT_BTN_B;
             }
@@ -527,7 +533,7 @@ static void read_pads(OSContPad pads[4]) {
             dx = 0;
             dy = -1;
         }
-        port_input_jump = 0;
+        SET_JUMP(0);
         port_input_slow = 0;
     }
     if (menu_down) {
