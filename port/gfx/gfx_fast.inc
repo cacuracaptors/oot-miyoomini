@@ -4370,15 +4370,43 @@ void gx_batch_reading(const void *p, size_t n) {
 static uint8_t g_own[OWN_N];
 static int g_helperShare = -1; /* pares de linhas (de OWN_N) da auxiliar */
 
+/* opcao row_blocks (teste, ideia do Minimals): 1 = os pares de linhas das duas threads intercalados (Bresenham, como
+ * sempre); N > 1 = a tela em grupos de N pares (2N linhas) e, em cada grupo, um bloco continuo da auxiliar e o resto da
+ * thread do desenho. Com blocos, um triangulo pequeno tende a cair inteiro num nucleo so: a textura dele e lida por um
+ * cache so e o comeco dos trechos nao e preparado nas duas threads. Mesma imagem (cada linha tem um dono so). */
+int gx_own_group = 1;
+
 static void set_share(int k) {
     int i, acc = 0;
+    int G = gx_own_group;
     g_helperShare = k;
-    /* espalha os k pares da auxiliar entre os OWN_N (Bresenham), para as duas pegarem partes parecidas da tela */
-    for (i = 0; i < OWN_N; i++) {
-        acc += k;
-        g_own[i] = acc >= OWN_N ? 1 : 0;
-        if (acc >= OWN_N) {
-            acc -= OWN_N;
+    if (G < 1 || G > OWN_N || (OWN_N % G) != 0) {
+        G = 1;
+    }
+    if (G == 1) {
+        /* espalha os k pares da auxiliar entre os OWN_N (Bresenham), para as duas pegarem partes parecidas da tela */
+        for (i = 0; i < OWN_N; i++) {
+            acc += k;
+            g_own[i] = acc >= OWN_N ? 1 : 0;
+            if (acc >= OWN_N) {
+                acc -= OWN_N;
+            }
+        }
+        return;
+    }
+    {
+        /* grupos de G pares: a auxiliar fica com round(k * (g+1) / ng) pares ate o fim do grupo g, num bloco so no
+         * comeco do grupo (nos grupos impares no fim: o bloco da auxiliar encosta no do grupo seguinte) */
+        const int ng = OWN_N / G;
+        int g, prev = 0;
+        for (g = 0; g < ng; g++) {
+            const int upto = (k * (g + 1) + ng / 2) / ng;
+            const int h = upto - prev;
+            prev = upto;
+            for (i = 0; i < G; i++) {
+                const int helper = (g & 1) ? (i >= G - h) : (i < h);
+                g_own[g * G + i] = (uint8_t)(helper ? 1 : 0);
+            }
         }
     }
 }
@@ -4966,8 +4994,14 @@ static void batch_start(void) {
         }
     }
 #endif
-    if (g_helperShare < 0) {
-        set_share(OWN_N / 2);
+    {
+        static int lastGroup = -1; /* (row_blocks trocada: a tabela e refeita com a mesma divisao) */
+        if (g_helperShare < 0) {
+            set_share(OWN_N / 2);
+        } else if (lastGroup != gx_own_group) {
+            set_share(g_helperShare);
+        }
+        lastGroup = gx_own_group;
     }
     if (gx_threads >= 2 && !g_helperUp) {
         pthread_t th;
@@ -5086,17 +5120,47 @@ void gx_batch_flush(void) {
             const uint8_t *cur = g_own; /* a tabela que a auxiliar usa agora */
             int r;
             for (r = 0; r < 6 && __atomic_load_n(&g_doneSeq, __ATOMIC_SEQ_CST) != g_goSeq; r++) {
-                /* rodada r: metade das partes que ainda sao da auxiliar (uma sim, uma nao) */
+                /* rodada r: metade das partes que ainda sao da auxiliar (uma sim, uma nao; com row_blocks, a 2a metade de
+                 * cada bloco seguido da auxiliar, para os pedacos continuarem seguidos) */
                 uint8_t *nt = g_ownS[r & 1];
                 int k, alt = 0, left = 0;
-                for (k = 0; k < OWN_N; k++) {
-                    nt[k] = cur[k];
-                    if (cur[k] == 1) {
-                        left++;
-                        if (alt) {
-                            nt[k] = (uint8_t)(2 + r);
+                if (gx_own_group > 1) {
+                    for (k = 0; k < OWN_N; k++) {
+                        nt[k] = cur[k];
+                        left += cur[k] == 1;
+                    }
+                    for (k = 0; k < OWN_N;) {
+                        int e = k, n, q;
+                        if (cur[k] != 1) {
+                            k++;
+                            continue;
                         }
-                        alt ^= 1;
+                        while (e < OWN_N && cur[e] == 1) {
+                            e++;
+                        }
+                        n = e - k;
+                        if (n == 1) {
+                            if (alt) {
+                                nt[k] = (uint8_t)(2 + r);
+                            }
+                            alt ^= 1;
+                        } else {
+                            for (q = k + n / 2; q < e; q++) {
+                                nt[q] = (uint8_t)(2 + r);
+                            }
+                        }
+                        k = e;
+                    }
+                } else {
+                    for (k = 0; k < OWN_N; k++) {
+                        nt[k] = cur[k];
+                        if (cur[k] == 1) {
+                            left++;
+                            if (alt) {
+                                nt[k] = (uint8_t)(2 + r);
+                            }
+                            alt ^= 1;
+                        }
                     }
                 }
                 if (left < 2) {

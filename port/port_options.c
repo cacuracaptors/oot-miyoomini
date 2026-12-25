@@ -231,6 +231,7 @@ extern int port_opt_extra_adiado; /* port/gfx/gfx_hook.c: quadro do jogo desenha
 extern int port_opt_degraus;      /* port/gfx/gfx_hook.c: degraus entre 30 e 20 fps */
 extern int port_opt_folga;        /* port/gfx/gfx_hook.c: vsyncs de atraso extra das imagens */
 extern int gx_steal;              /* port/gfx/gfx_fast.inc: a principal pega linhas da auxiliar no fim */
+extern int gx_own_group;          /* port/gfx/gfx_fast.inc: linhas das 2 threads em blocos seguidos (row_blocks) */
 #ifdef TARGET_MIYOO
 extern int port_opt_direcional_suave; /* port/miyoo/input_miyoo.c: a direcao gira aos poucos */
 extern int port_opt_rumble;           /* port/miyoo/rumble_miyoo.c: o motor do aparelho como Rumble Pak */
@@ -680,6 +681,8 @@ static const struct {
       "1 = the 2nd core draws while the frame is still being built, 0 = only at the end" },
     { "Performance", "steal_lines", "pegar_linhas", &gx_steal,
       "1 = when the main drawing thread finishes first, it takes half of the helper's remaining lines (instead of just waiting), 0 = just wait" },
+    { "Performance", "row_blocks", "", &gx_own_group,
+      "how the screen lines are split between the 2 drawing threads: 1 = pairs of lines taken in turns; N (2, 4, 8, 16) = in blocks of about N*2 lines" },
     { "Performance", "pin_cores", "nucleos_fixos", &port_opt_nucleos_fixos,
       "1 = the drawing thread stays on core 0 and its helper on core 1 (they don't fight for the same core), 0 = free" },
     { "Performance", "realtime_priority", "prioridade_real", &os_rt,
@@ -1080,6 +1083,7 @@ static const struct {
     { "crop_transparent", 1 },
     { "stream_draw", 1 },
     { "steal_lines", 1 },
+    { "row_blocks", 1 },
     { "pin_cores", 1 },
     { "realtime_priority", 1 },
     { "realtime_draw", 0 },
