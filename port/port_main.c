@@ -37,6 +37,7 @@ extern int port_opt_idioma;
 
 #include "perf_trace.h"
 #include "cart_build.h"
+#include "port_version.h"
 #ifdef TARGET_MIYOO
 #include "miyoo/miyoo.h"
 #endif
@@ -608,13 +609,64 @@ static void lang_progress(void* ud, const char* stage, int pct) {
              stage, pct);
     miyoo_video_message(msg, 0xFFFFFF);
 }
+
+/* Duas versoes na pasta (port_version.h): o atalho sempre abre "oot" (USA 1.1); se a pasta tem o executavel da 1.2
+ * ("oot12") e o cartucho ou a ROM dela, a 1.2 e a escolhida (a mais nova) e este executavel passa a vez. Com os dois
+ * cartuchos, a 1.2. So com o da 1.1: a 1.2 so se uma ROM 1.2 solta (.z64/.n64/.v64) foi posta na pasta. Sem cartucho:
+ * a versao da ROM que estiver na pasta (os .zip so sao abertos nesse caso). */
+static void port_version_switch(char** argv) {
+#if PORT_OOT_REV == 1
+    int port_rom_usa_rev(const char* path);
+    int port_rom_zip_extract_usa_rev(const char* zip, const char* out, int rev);
+    const int hasCart11 = access("oot.cart", R_OK) == 0;
+    int want2 = 0, has11 = 0, pass;
+    DIR* d;
+    struct dirent* e;
+    if (getenv("OOT_NO_SWITCH") != NULL || access("oot12", X_OK) != 0 || access("oot12_swapmap.bin", R_OK) != 0) {
+        return;
+    }
+    if (access("oot12.cart", R_OK) == 0) {
+        want2 = 1;
+    } else if ((d = opendir(".")) != NULL) {
+        for (pass = 0; pass < 2 && !want2; pass++) {
+            rewinddir(d);
+            while ((e = readdir(d)) != NULL && !want2) {
+                const size_t n = strlen(e->d_name);
+                const int isRom = n > 4 && (!strcasecmp(e->d_name + n - 4, ".z64") || !strcasecmp(e->d_name + n - 4, ".n64") ||
+                                            !strcasecmp(e->d_name + n - 4, ".v64"));
+                const int isZip = n > 4 && !strcasecmp(e->d_name + n - 4, ".zip");
+                if (pass == 0 && isRom) {
+                    const int r = port_rom_usa_rev(e->d_name);
+                    want2 = r == 2;
+                    has11 |= r == 1;
+                } else if (pass == 1 && isZip && !hasCart11 && !has11) {
+                    const int r = port_rom_zip_extract_usa_rev(e->d_name, NULL, -1); /* (antes da tela: sem aviso) */
+                    want2 = r == 2;
+                    has11 |= r == 1;
+                }
+            }
+        }
+        closedir(d);
+    }
+    if (want2) {
+        fprintf(stderr, "[versao] cartucho ou ROM USA 1.2 na pasta: abrindo o oot12\n");
+        fflush(stderr);
+        setenv("OOT_NO_SWITCH", "1", 1);
+        argv[0] = (char*)"./oot12";
+        execv("./oot12", argv);
+        fprintf(stderr, "[versao] nao consegui abrir o oot12: segue a 1.1\n");
+    }
+#else
+    (void)argv;
+#endif
+}
 #endif
 
 int main(int argc, char** argv) {
     const char* rom = NULL;
-    const char* cart = "oot.cart";
+    const char* cart = PORT_CART_FILE;
     const char* sram = "oot.sav";
-    const char* swapmap = "oot_swapmap.bin";
+    const char* swapmap = PORT_SWAPMAP_FILE;
     pthread_t th;
     const char* dumpPrefix = NULL;
     const char* interpDump = NULL;
@@ -640,6 +692,15 @@ int main(int argc, char** argv) {
         }
     }
     g_argv = argv;
+    {
+        int plain = 1, k;
+        for (k = 1; k < argc; k++) {
+            plain &= argv[k][0] != '-' || argv[k][1] != '-'; /* (--rom, --cart...: testes; nada de trocar) */
+        }
+        if (plain) {
+            port_version_switch(argv);
+        }
+    }
     {
         const ssize_t n = readlink("/proc/self/exe", g_exePath, sizeof g_exePath - 1);
         g_exePath[n > 0 ? n : 0] = 0;
@@ -803,9 +864,9 @@ int main(int argc, char** argv) {
         if (rom == NULL) {
             char msg[300];
             snprintf(msg, sizeof msg,
-                     TR("Found neither the cartridge (%s) nor the ROM.\nCopy the Ocarina of Time ROM (USA 1.1)\n"
+                     TR("Found neither the cartridge (%s) nor the ROM.\nCopy the Ocarina of Time ROM (USA 1.1 or 1.2)\n"
                         "(.z64, .n64, .v64 or .zip) to the game folder.",
-                        "Não achei o cartucho (%s) nem a ROM.\nCopie a ROM do Ocarina of Time (USA 1.1)\n"
+                        "Não achei o cartucho (%s) nem a ROM.\nCopie a ROM do Ocarina of Time (USA 1.1 ou 1.2)\n"
                         "(.z64, .n64, .v64 ou .zip) para a pasta do jogo."),
                      cart);
             return fatal(msg);
@@ -833,7 +894,7 @@ int main(int argc, char** argv) {
         /* executavel publicado: os dados do jogo saem do cartucho (port/romdata.c, receita oot_dados.rcp) */
         int port_romdata_apply(const char* cartPath, const char* rcpPath, char* err, size_t errsz);
         char err[400] = "";
-        if (port_romdata_apply(cart, "oot_dados.rcp", err, sizeof err) != 0) {
+        if (port_romdata_apply(cart, PORT_RCP_FILE, err, sizeof err) != 0) {
             return fatal(err);
         }
     }

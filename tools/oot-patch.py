@@ -1691,7 +1691,8 @@ def swap32_lit(m):
 
 missing_inc = []
 # tambem os .inc.c dos assets (usados pela compilacao dos assets em oot-assets.py)
-for base in ("build/ntsc-1.1", "extracted/ntsc-1.1"):
+_V = os.environ.get("VERSION", "ntsc-1.1")
+for base in ("build/" + _V, "extracted/" + _V):
     top = os.path.join(oot, base, "assets")
     for root, _, files in os.walk(top):
         for fn in files:
@@ -1699,7 +1700,7 @@ for base in ("build/ntsc-1.1", "extracted/ntsc-1.1"):
                 wanted.add(os.path.relpath(os.path.join(root, fn), os.path.join(oot, base)))
 for rel in sorted(wanted):
     found = None
-    for base in ("build/ntsc-1.1", "extracted/ntsc-1.1", ""):
+    for base in ("build/" + _V, "extracted/" + _V, ""):
         cand = os.path.join(oot, base, rel)
         if os.path.isfile(cand):
             found = cand

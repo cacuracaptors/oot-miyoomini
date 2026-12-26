@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "cart_build.h"
+#include "port_version.h"
 #include "swapmap.h"
 
 #include <errno.h>
@@ -12,7 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Posicao da dmadata na ROM (vem do ligador: oot-syms.ld, versao ntsc-1.1). */
+/* Posicao da dmadata na ROM (vem do ligador: oot-syms.ld da versao deste build). */
 extern char _dmadataSegmentRomStart[];
 extern char _dmadataSegmentRomEnd[];
 
@@ -107,7 +108,7 @@ static uint8_t* load_rom(const char* path, size_t* size, char* err, size_t errsz
     fseek(f, 0, SEEK_SET);
     if (n < 0x100000 || n > 0x4000000) {
         fclose(f);
-        seterr(err, errsz, TR("Unexpected ROM size (%ld bytes). The USA Rev A ROM (32 MB) is needed.", "Tamanho de ROM inesperado (%ld bytes). Preciso da ROM USA Rev A (32 MB)."), n);
+        seterr(err, errsz, TR("Unexpected ROM size (%ld bytes). The " PORT_ROM_NAME " ROM (32 MB) is needed.", "Tamanho de ROM inesperado (%ld bytes). Preciso da ROM " PORT_ROM_NAME " (32 MB)."), n);
         return NULL;
     }
     b = (uint8_t*)malloc((size_t)n);
@@ -175,8 +176,8 @@ int cart_build(const char* rom_path, const char* out_path, const char* swapmap_p
                rom[0x3D], rom[0x3E]);
         goto done;
     }
-    if (rom[0x3F] != 1) {
-        seterr(err, errsz, TR("This ROM is version %d. The USA Rev A (v1.1) is needed.", "Esta ROM é a versão %d. Preciso da USA Rev A (v1.1)."), rom[0x3F]);
+    if (rom[0x3F] != PORT_OOT_REV) {
+        seterr(err, errsz, TR("This ROM is version 1.%d. The " PORT_ROM_NAME " is needed.", "Esta ROM é a versão 1.%d. Preciso da " PORT_ROM_NAME "."), rom[0x3F]);
         goto done;
     }
 

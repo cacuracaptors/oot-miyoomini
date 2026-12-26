@@ -128,7 +128,8 @@ if args.limit:
 log("arquivos de assets (.c) a compilar: %d  (soundfonts de audio ignorados: %d)" % (len(cfiles), nskip))
 
 DEFS = ["-D_LANGUAGE_C", "-DCOMPILER_GCC", "-DNON_MATCHING", "-DAVOID_UB", "-DPLATFORM_N64=1",
-        "-DPLATFORM_GC=0", "-DPLATFORM_IQUE=0", "-DOOT_VERSION=NTSC_1_1", "-DOOT_REVISION=1",
+        "-DPLATFORM_GC=0", "-DPLATFORM_IQUE=0", "-DOOT_VERSION=" + V.upper().replace("-", "_").replace(".", "_"),
+        "-DOOT_REVISION=" + {"ntsc-1.0": "0", "ntsc-1.1": "1", "ntsc-1.2": "2"}[V],
         "-DOOT_REGION=REGION_US", "-DLIBULTRA_VERSION=LIBULTRA_VERSION_I", "-DLIBULTRA_PATCH=1",
         "-DDEBUG_FEATURES=0", "-DNDEBUG", "-DF3DEX_GBI_2", "-DMML_VERSION=MML_VERSION_OOT",
         "-D_MIPS_ISA_MIPS2=2", "-D_MIPS_ISA=_MIPS_ISA_MIPS2", "-D_ABIO32=1", "-D_MIPS_SIM=_ABIO32",

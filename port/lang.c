@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "port_version.h" /* (port_dma_idx: os pacotes guardam os indices da 1.1) */
 #include "os_hw.h"
 
 int port_opt_idioma = 0; /* 0 = original (ingles), 1 = portugues do Brasil, 2 = japones, 3 = alemao, 4 = frances,
@@ -178,7 +179,7 @@ static int lang_load(const char* path) {
         nr = rd32(p + 8);
         p += 12;
         /* onde o arquivo esta no cartucho (dmadata nativa) */
-        if (idx >= nEnt || g_prevRead(dmaOff + idx * 16, ent, 16) != 0) {
+        if (port_dma_idx(idx) >= nEnt || g_prevRead(dmaOff + port_dma_idx(idx) * 16, ent, 16) != 0) {
             bad = 1;
             vs = ve = rs = 0;
         } else {

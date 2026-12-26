@@ -49,6 +49,20 @@ if [ -n "$IMG" ]; then
     mkdir -p "$P/Roms/PORTS/Imgs" && cp "$IMG" "$P/Roms/PORTS/Imgs/Zelda - Ocarina of Time.png" || exit 1
 fi
 cp "$MAP" "$GAME/oot_swapmap.bin" || exit 1
+# a versao para a ROM USA 1.2 (VERSION=ntsc-1.2 sh tools/oot-build.sh), se foi compilada: executavel oot12, mapa e
+# receita dela (o "oot" passa a vez para o oot12 quando a pasta tem o cartucho ou a ROM 1.2: port_version.h)
+OUT12=${OUT12:-$ROOT/oot-arm-12}
+EXE12=${EXE12:-$OUT12/oot_headless}
+if [ -f "$EXE12" ] && [ -f "$OUT12/oot_swapmap.bin" ] && [ "$(cat "$OUT12/link.status" 2>/dev/null)" = 0 ]; then
+    cp "$EXE12" "$GAME/oot12" && chmod 755 "$GAME/oot12" || exit 1
+    cp "$OUT12/oot_swapmap.bin" "$GAME/oot12_swapmap.bin" || exit 1
+    if [ -n "$RCP12" ]; then
+        cp "$RCP12" "$GAME/oot12_dados.rcp" || exit 1
+    fi
+    echo "versao USA 1.2 incluida (oot12)"
+else
+    echo "AVISO: sem a versao USA 1.2 (compile com VERSION=ntsc-1.2 sh tools/oot-build.sh)"
+fi
 # pacotes de idioma (opcao idioma no opcoes.txt)
 PORTDIR="$(cd "$(dirname "$0")/.." && pwd)"
 # leia-me do jogador (em ingles), na pasta do jogo

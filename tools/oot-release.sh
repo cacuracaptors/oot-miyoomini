@@ -29,9 +29,15 @@ rm -rf "$W" && mkdir -p "$W" || exit 1
 IMG="$PORT/dist/Zelda - Ocarina of Time.png"
 [ -f "$IMG" ] || { echo "ERRO: falta $IMG"; exit 1; }
 
-echo "[1/5] executavel"
-"$TC-objcopy" --strip-debug "$OUT/oot_headless" "$W/oot_full" || exit 1
-python3 - "$W/oot_full" <<'PY' || exit 1
+# passos 1 a 3 para uma versao: fazer PASTA_DO_BUILD ROM SUFIXO ("" = USA 1.1 -> oot, oot_dados.rcp; "12" = USA 1.2 ->
+# oot12, oot12_dados.rcp)
+fazer() {
+    B=$1
+    ROMV=$2
+    S=$3
+    echo "[1/5] executavel${S:+ (USA 1.$S)}"
+    "$TC-objcopy" --strip-debug "$B/oot_headless" "$W/oot${S}_full" || return 1
+    python3 - "$W/oot${S}_full" <<'PY' || return 1
 import sys
 p = sys.argv[1]
 d = bytearray(open(p, "rb").read())
@@ -42,8 +48,20 @@ i = d.find(b"OOTDEV1\0")
 d[i:i + 8] = b"OOTREL1\0"
 open(p, "wb").write(d)
 PY
+    echo "[2/5] cartucho de referencia${S:+ (USA 1.$S)}"
+    DS=$("$TC-nm" "$B/oot_headless" | awk '$3=="_dmadataSegmentRomStart"{print $1}')
+    DE=$("$TC-nm" "$B/oot_headless" | awk '$3=="_dmadataSegmentRomEnd"{print $1}')
+    gcc -O2 -no-pie -DPORT_OOT_REV=${S:-1} -I"$PORT/port" "$PORT/tools/mkcart_main.c" "$PORT/port/cart_build.c" \
+        "$PORT/port/swapmap.c" "$PORT/port/inflate.c" -Wl,--defsym,_dmadataSegmentRomStart=0x$DS \
+        -Wl,--defsym,_dmadataSegmentRomEnd=0x$DE -o "$W/mkcart$S" || return 1
+    "$W/mkcart$S" "$ROMV" "$W/oot$S.cart" "$B/oot_swapmap.bin" 2> "$W/mkcart$S.log" || { tail -3 "$W/mkcart$S.log"; return 1; }
+    echo "[3/5] dados do jogo -> receita${S:+ (USA 1.$S)}"
+    python3 "$PORT/tools/oot-romdata-regioes.py" "$B/oot_headless.map" "$W/oot${S}_full" > "$W/regioes$S.txt" || return 1
+    gcc -O2 -o "$W/oot-romdata" "$PORT/tools/oot-romdata.c" || return 1
+    "$W/oot-romdata" make "$W/oot$S.cart" "$W/oot${S}_full" "$W/regioes$S.txt" "$W/oot${S}_dados.rcp" "$W/oot$S" \
+        "$W/relatorio$S.txt" || return 1
+}
 
-echo "[2/5] cartucho de referencia (ROM americana 1.1)"
 ROM=$(ls "$ROOT"/oot-i386/*.n64 "$ROOT"/oot-i386/*.z64 "$ROOT"/oot-i386/*.v64 2>/dev/null | head -1)
 if [ -z "$ROM" ]; then
     ZIP="$DESK/Legend of Zelda, The - Ocarina of Time (USA) (Rev A).zip"
@@ -56,23 +74,26 @@ open(sys.argv[2], "wb").write(z.read(n))
 PY
     ROM="$W/rom.n64"
 fi
-DS=$("$TC-nm" "$OUT/oot_headless" | awk '$3=="_dmadataSegmentRomStart"{print $1}')
-DE=$("$TC-nm" "$OUT/oot_headless" | awk '$3=="_dmadataSegmentRomEnd"{print $1}')
-gcc -O2 -no-pie -I"$PORT/port" "$PORT/tools/mkcart_main.c" "$PORT/port/cart_build.c" "$PORT/port/swapmap.c" \
-    "$PORT/port/inflate.c" -Wl,--defsym,_dmadataSegmentRomStart=0x$DS -Wl,--defsym,_dmadataSegmentRomEnd=0x$DE \
-    -o "$W/mkcart" || exit 1
-"$W/mkcart" "$ROM" "$W/oot.cart" "$OUT/oot_swapmap.bin" 2> "$W/mkcart.log" || { tail -3 "$W/mkcart.log"; exit 1; }
+fazer "$OUT" "$ROM" "" || exit 1
 
-echo "[3/5] dados do jogo -> receita"
-python3 "$PORT/tools/oot-romdata-regioes.py" "$OUT/oot_headless.map" "$W/oot_full" > "$W/regioes.txt" || exit 1
-gcc -O2 -o "$W/oot-romdata" "$PORT/tools/oot-romdata.c" || exit 1
-"$W/oot-romdata" make "$W/oot.cart" "$W/oot_full" "$W/regioes.txt" "$W/oot_dados.rcp" "$W/oot" "$W/relatorio.txt" || exit 1
+# USA 1.2 (se compilada: VERSION=ntsc-1.2 sh tools/oot-build.sh); a ROM e a que o decomp usou
+OUT12=${OUT12:-$ROOT/oot-arm-12}
+ROM12=${ROM12:-$ROOT/oot/baseroms/ntsc-1.2/baserom.z64}
+EXTRA12=""
+if [ "$(cat "$OUT12/link.status" 2>/dev/null)" = 0 ] && [ -f "$OUT12/oot_headless.map" ]; then
+    [ -f "$ROM12" ] || { echo "ERRO: falta a ROM americana 1.2 ($ROM12)"; exit 1; }
+    fazer "$OUT12" "$ROM12" 12 || exit 1
+    EXTRA12=1
+else
+    echo "AVISO: sem a versao USA 1.2 no release (compile com VERSION=ntsc-1.2 sh tools/oot-build.sh)"
+fi
 
 echo "[4/5] texturas da logo"
 python3 "$PORT/tools/hd/oot-hd-so-logo.py" "$OUT/texturas_hd.pak" "$W/texturas_hd.pak" || exit 1
 
 echo "[5/5] pasta do cartao e zip"
 VERSION="$VER" P="$W/pacote" EXE="$W/oot" RCP="$W/oot_dados.rcp" PAK="$W/texturas_hd.pak" IMG="$IMG" OUT="$OUT" ROOT="$ROOT" \
+    OUT12="$OUT12" EXE12="${EXTRA12:+$W/oot12}" RCP12="${EXTRA12:+$W/oot12_dados.rcp}" \
     sh "$PORT/tools/oot-package.sh" > "$W/pacote.log" || { cat "$W/pacote.log"; exit 1; }
 ZIPOUT="$DESK/ZeldaOoT-miyoomini-v$VER.zip"
 rm -f "$ZIPOUT"
@@ -90,6 +111,6 @@ for base, dirs, files in os.walk("."):
         z.writestr(os.path.normpath(base) + "/", "")
 z.close()
 PY
-cp "$W/relatorio.txt" "$DESK/ZeldaOoT-miyoomini-v$VER-relatorio.txt"
+cat "$W/relatorio.txt" ${EXTRA12:+"$W/relatorio12.txt"} > "$DESK/ZeldaOoT-miyoomini-v$VER-relatorio.txt"
 echo "zip: $ZIPOUT"
 ls -l "$ZIPOUT"

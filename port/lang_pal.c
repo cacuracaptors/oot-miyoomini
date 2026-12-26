@@ -27,6 +27,7 @@
 #include "cart_build.h"
 #include "inflate.h"
 #include "lang_pal.h"
+#include "port_version.h"
 
 extern char _dmadataSegmentRomStart[];
 extern char _dmadataSegmentRomEnd[];
@@ -85,8 +86,9 @@ static int is_pal11(const uint8_t* h) {
            h[0x3E] == 'P' && h[0x3F] == 1;
 }
 
-/* 1 = o arquivo e uma ROM do Ocarina americano (para o port_main.c nao confundir com a europeia) */
-int port_rom_is_usa(const char* path) {
+/* versao (0, 1, 2) se o arquivo e uma ROM do Ocarina americano, -1 se nao (para o port_main.c nao confundir com a
+ * europeia e escolher o executavel da versao) */
+int port_rom_usa_rev(const char* path) {
     uint8_t h[64];
     FILE* f = fopen(path, "rb");
     int ok;
@@ -99,7 +101,12 @@ int port_rom_is_usa(const char* path) {
         return 0;
     }
     normalize(h, sizeof h);
-    return h[0x3C] == 'Z' && h[0x3D] == 'L' && h[0x3E] == 'E';
+    return h[0x3C] == 'Z' && h[0x3D] == 'L' && h[0x3E] == 'E' ? h[0x3F] : -1;
+}
+
+/* 1 = ROM americana da versao deste executavel */
+int port_rom_is_usa(const char* path) {
+    return port_rom_usa_rev(path) == PORT_OOT_REV;
 }
 
 static uint8_t* read_all(const char* path, size_t* n) {
@@ -189,8 +196,8 @@ static uint8_t* rom_from_zip(const char* path, size_t* romSize) {
     return out;
 }
 
-/* a ROM americana de dentro de um .zip, gravada em 'out' (para o cart_build); 0 = ok */
-int port_rom_zip_extract_usa(const char* zip, const char* out) {
+/* a ROM americana de dentro de um .zip, gravada em 'out' (para o cart_build); 0 = ok. rev >= 0: so dessa versao */
+int port_rom_zip_extract_usa_rev(const char* zip, const char* out, int rev) {
     size_t n = 0;
     uint8_t* rom = rom_from_zip(zip, &n);
     FILE* f;
@@ -202,9 +209,13 @@ int port_rom_zip_extract_usa(const char* zip, const char* out) {
         uint8_t h[64];
         memcpy(h, rom, sizeof h);
         normalize(h, sizeof h);
-        if (!(h[0x3C] == 'Z' && h[0x3D] == 'L' && h[0x3E] == 'E')) {
+        if (!(h[0x3C] == 'Z' && h[0x3D] == 'L' && h[0x3E] == 'E') || (rev >= 0 && h[0x3F] != rev)) {
             free(rom);
             return -1;
+        }
+        if (out == NULL) {
+            free(rom);
+            return h[0x3F]; /* (so a versao: port_version_switch) */
         }
     }
     f = fopen(out, "wb");
@@ -217,6 +228,10 @@ int port_rom_zip_extract_usa(const char* zip, const char* out) {
         unlink(out);
     }
     return ok ? 0 : -1;
+}
+
+int port_rom_zip_extract_usa(const char* zip, const char* out) {
+    return port_rom_zip_extract_usa_rev(zip, out, PORT_OOT_REV);
 }
 
 /* ---- arquivos ja olhados que nao eram a ROM europeia (nao abrir o .zip de novo a cada vez) ---- */
@@ -395,6 +410,7 @@ static int cart_file(FILE* cart, unsigned idx, uint32_t* start, uint32_t* size) 
     uint8_t e[16];
     const uint32_t dmaOff = (uint32_t)(uintptr_t)_dmadataSegmentRomStart;
     const uint32_t nEnt = (uint32_t)((uintptr_t)_dmadataSegmentRomEnd - (uintptr_t)_dmadataSegmentRomStart) / 16;
+    idx = port_dma_idx(idx); /* (a tabela e os pacotes usam os indices da 1.1) */
     if (idx >= nEnt || fseek(cart, (long)(dmaOff + idx * 16), SEEK_SET) != 0 || fread(e, 1, 16, cart) != 16) {
         return -1;
     }

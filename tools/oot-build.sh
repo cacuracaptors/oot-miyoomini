@@ -2,6 +2,8 @@
 # Compila o jogo (decomp) + a camada de plataforma para ARM e LIGA tudo.
 # Escreve um relatorio do que falta / do que esta duplicado.
 #   uso: sh oot-build.sh [relatorio.txt]
+#   VERSION=ntsc-1.2 sh oot-build.sh   compila para a ROM americana 1.2 (padrao: ntsc-1.1); o decomp precisa ter sido
+#   compilado nessa versao (make VERSION=ntsc-1.2 REGION=US) e a saida vai para outra pasta (oot-arm-12)
 #
 # Passos:
 #   1. oot-patch.py   cria a "arvore do port" (copia dos includes + 4 arquivos ajustados)
@@ -12,17 +14,26 @@
 ROOT=${ROOT:-$HOME/fallout-miyoo}
 OOT=${OOT:-$ROOT/oot}
 PORT=${PORT:-$ROOT/oot-miyoo}
+# VERSION: a versao da ROM (do decomp) para a qual o jogo e compilado. Cada uma tem a sua pasta de saida, o seu
+# executavel, mapa de conversao e simbolos; o jogo compilado so aceita a ROM da propria versao (cart_build.c)
+VERSION=${VERSION:-ntsc-1.1}
+case "$VERSION" in
+    ntsc-1.1) VMACRO=NTSC_1_1; VREV=1; VSUF="" ;;
+    ntsc-1.2) VMACRO=NTSC_1_2; VREV=2; VSUF="-12" ;;
+    *) echo "ERRO: VERSION=$VERSION (so ntsc-1.1 ou ntsc-1.2)"; exit 1 ;;
+esac
+export VERSION
 # HOST32=1: compila para PC de 32 bits (i386) em vez de ARM, para testar o jogo no WSL
 HOST32=${HOST32:-0}
 if [ "$HOST32" = 1 ]; then
-    OUT=${OUT:-$ROOT/oot-i386}
+    OUT=${OUT:-$ROOT/oot-i386$VSUF}
     CC=${CC:-gcc -m32 -msse2 -mfpmath=sse}
     NM=${NM:-nm}
     OBJCOPY=${OBJCOPY:-objcopy}
     REPORT_DEFAULT=/mnt/c/Users/Régis/Desktop/oot_build32.txt
 else
     TC=${TC:-$ROOT/miyoomini-toolchain/bin/arm-linux-gnueabihf}
-    OUT=${OUT:-$ROOT/oot-arm}
+    OUT=${OUT:-$ROOT/oot-arm$VSUF}
     CC=${CC:-$TC-gcc}
     NM=${NM:-$TC-nm}
     OBJCOPY=${OBJCOPY:-$TC-objcopy}
@@ -39,14 +50,19 @@ else
         exit 1
     fi
 fi
-SYMDIR=${SYMDIR:-$ROOT/oot-arm}   # onde esta o oot-syms.ld (igual para ARM e i386)
+# onde esta o oot-syms.ld (igual para ARM e i386; um por versao: o da 1.2 e gerado do mapa do decomp na 1a vez)
+if [ "$VREV" = 1 ]; then
+    SYMDIR=${SYMDIR:-$ROOT/oot-arm}
+else
+    SYMDIR=${SYMDIR:-$ROOT/oot-arm$VSUF}
+fi
 REPORT=${1:-$REPORT_DEFAULT}
 TREE=$OUT/tree
 OBJ=$OUT/obj3
 LOG=$OUT/log3
 GEN=$OUT/gen
 PLAT=$OUT/platform_obj
-BUILD=$OOT/build/ntsc-1.1
+BUILD=$OOT/build/$VERSION
 
 if [ "$1" = "--one" ]; then
     # compila UM arquivo do jogo:  oot-build.sh --one src/x.c
@@ -58,11 +74,11 @@ if [ "$1" = "--one" ]; then
     # GAME_CFLAGS: opcoes extras do compilador so para o codigo do jogo (testes; ex.: GAME_CFLAGS="-mcpu=cortex-a7")
     if ! $CC -c "$src" -o "$o" -O2 $GAME_CFLAGS -w -fno-strict-aliasing -fwrapv -fno-common -nostdinc -fno-builtin -funsigned-char \
         -std=gnu90 -D_LANGUAGE_C -DCOMPILER_GCC -DNON_MATCHING -DAVOID_UB -DPLATFORM_N64=1 -DPLATFORM_GC=0 \
-        -DPLATFORM_IQUE=0 -DOOT_VERSION=NTSC_1_1 -DOOT_REVISION=1 -DOOT_REGION=REGION_US \
+        -DPLATFORM_IQUE=0 -DOOT_VERSION=$VMACRO -DOOT_REVISION=$VREV -DOOT_REGION=REGION_US \
         -DLIBULTRA_VERSION=LIBULTRA_VERSION_I -DLIBULTRA_PATCH=1 -DDEBUG_FEATURES=0 -DNDEBUG -DF3DEX_GBI_2 \
         -DMML_VERSION=MML_VERSION_OOT -D_MIPS_ISA_MIPS2=2 -D_MIPS_ISA=_MIPS_ISA_MIPS2 -D_ABIO32=1 \
         -D_MIPS_SIM=_ABIO32 -D_MIPS_SZINT=32 -D_MIPS_SZLONG=32 -D_MIPS_SZPTR=32 \
-        -I"$TREE" -I"$TREE/include" -I"$TREE/include/libc" -Ibuild/ntsc-1.1 -I. -Iextracted/ntsc-1.1 \
+        -I"$TREE" -I"$TREE/include" -I"$TREE/include/libc" -Ibuild/$VERSION -I. -Iextracted/$VERSION \
         -I"$OOT/$(dirname "$f")" \
         > "$LOG/$(basename "$o").txt" 2>&1; then
         echo "FALHOU $f"
@@ -71,7 +87,7 @@ if [ "$1" = "--one" ]; then
 fi
 
 if [ ! -d "$BUILD/src" ]; then
-    echo "ERRO: nao achei $BUILD/src (o decomp precisa ter sido compilado: make REGION=US ...)"
+    echo "ERRO: nao achei $BUILD/src (o decomp precisa ter sido compilado: make VERSION=$VERSION REGION=US ...)"
     exit 1
 fi
 
@@ -102,7 +118,7 @@ rm -f "$OUT/game_files.txt.tmp"
 echo "      $(wc -l < "$OUT/game_files.txt") arquivos"
 
 N=$(nproc 2>/dev/null || echo 2)
-OUT="$OUT" ROOT="$ROOT" OOT="$OOT" PORT="$PORT" HOST32="$HOST32" CC="$CC" NM="$NM" TREE="$TREE" OBJ="$OBJ" LOG="$LOG" \
+OUT="$OUT" ROOT="$ROOT" OOT="$OOT" PORT="$PORT" HOST32="$HOST32" CC="$CC" NM="$NM" TREE="$TREE" OBJ="$OBJ" LOG="$LOG" VERSION="$VERSION" \
     xargs -P "$N" -I{} sh "$PORT/tools/oot-build.sh" --one {} < "$OUT/game_files.txt" > "$OUT/compile_fail.txt" 2>&1
 cd "$ROOT" || exit 1
 
@@ -148,12 +164,19 @@ for f in "$PORT"/platform/*.c "$PORT"/port/*.c "$PORT"/port/gfx/*.c "$PORT"/port
     cc=$CC
     # GFX_CC: outro compilador so para o desenho (port/gfx; testes, ex.: o clang com a sysroot da toolchain do Miyoo)
     case "$f" in "$PORT"/port/gfx/*) [ -n "$GFX_CC" ] && cc=$GFX_CC ;; esac
-    $cc -c "$f" -o "$PLAT/$b.o" -std=gnu99 -O2 -g1 -Wall -ffp-contract=off -D_LANGUAGE_C -DF3DEX_GBI_2 $DEV_FLAGS \
+    $cc -c "$f" -o "$PLAT/$b.o" -std=gnu99 -O2 -g1 -Wall -ffp-contract=off -D_LANGUAGE_C -DF3DEX_GBI_2 -DPORT_OOT_REV=$VREV $DEV_FLAGS \
         -I"$PORT/platform" -I"$PORT/port" -idirafter "$OOT/include" 2> "$LOG/platform_$b.txt" \
         || echo "FALHOU $f" >> "$OUT/compile_fail.txt"
 done
 
 SYMS=""
+if [ ! -f "$SYMDIR/oot-syms.ld" ] && [ "$VREV" != 1 ] && [ -f "$ROOT/oot-arm/oot-syms.ld" ]; then
+    # os mesmos simbolos da 1.1, com os valores do mapa do decomp nesta versao
+    UNDEF="$OOT/build/$VERSION/undefined_syms.txt"
+    [ -f "$UNDEF" ] || UNDEF="$OOT/undefined_syms.txt"
+    python3 "$PORT/tools/oot-gensyms.py" "$OOT/build/$VERSION/oot-$VERSION.map" "$UNDEF" \
+        "$ROOT/oot-arm/oot-syms.ld" "$SYMDIR/oot-syms.ld" || exit 1
+fi
 [ -f "$SYMDIR/oot-syms.ld" ] && SYMS="$SYMDIR/oot-syms.ld"
 export LC_ALL=C
 
@@ -189,10 +212,10 @@ echo "[6/6] gerando o mapa de conversao dos dados (big-endian -> nativo)..."
 # SKIP_ASSETS=1 reaproveita o oot_swapmap.bin que ja esta em $OUT.
 if [ "$SKIP_ASSETS" = 1 ] && [ -f "$OUT/oot_swapmap.bin" ]; then
     echo "      (reaproveitando $OUT/oot_swapmap.bin)"
-elif [ ! -f "$OOT/baseroms/ntsc-1.1/baserom-decompressed.z64" ]; then
-    echo "AVISO: falta $OOT/baseroms/ntsc-1.1/baserom-decompressed.z64 (gerado pelo make do decomp): sem mapa."
+elif [ ! -f "$OOT/baseroms/$VERSION/baserom-decompressed.z64" ]; then
+    echo "AVISO: falta $OOT/baseroms/$VERSION/baserom-decompressed.z64 (gerado pelo make do decomp): sem mapa."
 else
-    python3 "$PORT/tools/oot-assets.py" "$OOT" "$TREE" "$OUT/assets" --report "$OUT/assets_report.txt" \
+    python3 "$PORT/tools/oot-assets.py" "$OOT" "$TREE" "$OUT/assets" --version "$VERSION" --report "$OUT/assets_report.txt" \
         > "$OUT/assets_log.txt" 2>&1
     tail -n 8 "$OUT/assets_log.txt"
     if [ -f "$OUT/assets/oot_swapmap.bin" ]; then

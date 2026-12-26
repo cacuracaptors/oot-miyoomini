@@ -39,6 +39,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../port_version.h"
 #include "miyoo.h"
 
 int cart_is_valid(const char* path, const char* swapmap_path); /* port/cart_build.c */
@@ -497,7 +498,7 @@ static int rom_present(void) {
 
 /* o pacote aberto em .update/x esta pronto: o cartucho atual vale para a versao nova? */
 static void set_ready(void) {
-    g_needRom = !cart_is_valid("oot.cart", UPD_GAME "/oot_swapmap.bin");
+    g_needRom = !cart_is_valid(PORT_CART_FILE, UPD_GAME "/" PORT_SWAPMAP_FILE);
     g_hasRom = rom_present();
     fprintf(stderr, "[atualizacao] %s pronta para instalar%s\n", g_tag,
             g_needRom ? (g_hasRom ? " (refaz o cartucho com a ROM da pasta)" : " (precisa da ROM: o cartucho muda)") : "");

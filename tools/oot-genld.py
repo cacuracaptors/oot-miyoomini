@@ -22,7 +22,7 @@ import struct
 import sys
 
 oot, gen, logf = sys.argv[1], sys.argv[2], sys.argv[3]
-build = os.path.join(oot, "build", "ntsc-1.1")
+build = os.path.join(oot, "build", os.environ.get("VERSION", "ntsc-1.1"))
 
 # inicio da heap do jogo dentro da RAM do N64 (0x80000000..0x80400000).
 # O codigo/dados/BSS do jogo ficam NO executavel (nao na RAM do N64), entao a heap
