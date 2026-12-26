@@ -4373,8 +4373,11 @@ static int g_helperShare = -1; /* pares de linhas (de OWN_N) da auxiliar */
 /* opcao row_blocks (teste, ideia do Minimals): 1 = os pares de linhas das duas threads intercalados (Bresenham, como
  * sempre); N > 1 = a tela em grupos de N pares (2N linhas) e, em cada grupo, um bloco continuo da auxiliar e o resto da
  * thread do desenho. Com blocos, um triangulo pequeno tende a cair inteiro num nucleo so: a textura dele e lida por um
- * cache so e o comeco dos trechos nao e preparado nas duas threads. Mesma imagem (cada linha tem um dono so). */
-int gx_own_group = 1;
+ * cache so e o comeco dos trechos nao e preparado nas duas threads. Mesma imagem (cada linha tem um dono so).
+ * Medido na jogada gravada de Kakariko (lotes 272-273, 3 pares cada): 4 (blocos de ~8 linhas) +2 px de largura; 8 (~16)
+ * +9 px; 16 (~32) mais +2 px; 32 (64 linhas, o maior que a tabela de 128 linhas permite) a mesma largura que o 16, com
+ * 30% menos desenhos acima de 33 ms e p99 ~1 ms menor. Padrao 32. */
+int gx_own_group = 32;
 
 static void set_share(int k) {
     int i, acc = 0;
