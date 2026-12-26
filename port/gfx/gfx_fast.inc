@@ -1198,15 +1198,18 @@ static void fast_build(void) {
         u->cliph = u->tx->cliph;
         if (tl->masks && !(tl->cms & 2) && u->w == (hk << tl->masks)) {
             u->modeS = (tl->cms & 1) ? 1 : 0;
-        } else if ((!tl->masks || u->w == (hk << tl->masks)) && u->clipw <= u->w) {
-            u->modeS = 2; /* sem mascara: prende; com clamp + mascara: prende e mascara (trava alem da mascara: generico) */
+        } else if (!tl->masks || u->w == (hk << tl->masks)) {
+            u->modeS = 2; /* sem mascara: prende; com clamp + mascara: prende e mascara (trava alem da mascara: tex_pad) */
         }
         if (tl->maskt && !(tl->cmt & 2) && u->h == (hk << tl->maskt)) {
             u->modeT = (tl->cmt & 1) ? 1 : 0;
-        } else if ((!tl->maskt || u->h == (hk << tl->maskt)) && u->cliph <= u->h) {
+        } else if (!tl->maskt || u->h == (hk << tl->maskt)) {
             u->modeT = 2;
         }
-        f->samp[k] = g_sampTab[f->bilerp && !u->hdPoint ? 1 : 0][u->modeS][u->modeT];
+        /* (trava alem da mascara, como a Lente da Verdade: o caminho fundido le a copia com borda, que ja vem travada e
+         * espelhada (tex_pad); o amostrador simples le a textura original: vai pelo generico, que trava e espelha) */
+        f->samp[k] = g_sampTab[f->bilerp && !u->hdPoint ? 1 : 0][u->modeS == 2 && u->clipw > u->w ? 3 : u->modeS]
+                              [u->modeT == 2 && u->cliph > u->h ? 3 : u->modeT];
     }
     /* recorte dos transparentes: 1 textura (T0), sem textura nova, e um pixel de alfa 0 nao muda a tela: ou o teste de
      * alfa/cobertura o descarta, ou a mistura final e (cor * a + memoria * (1 - a)) sem pontilhado, sem gravar z */
@@ -1485,8 +1488,10 @@ static int z_test_neon(uint32_t bz, uint32_t dz, const uint8_t *zp, int n, int z
 static void tex_pad(FastTex *u) {
     GxTex *tx = (GxTex *)u->tx;
     const int w = tx->w, h = tx->h;
-    /* largura/altura do periodo: espelho = 2x */
-    const int W = u->modeS == 1 ? 2 * w : w, H = u->modeT == 1 ? 2 * h : h;
+    /* largura/altura do periodo: espelho = 2x; trava alem da mascara (clip > largura, ex.: a Lente da Verdade): a copia vai
+     * ate o fim da tile, ja espelhada/repetida pela mascara, como o RDP le (trava primeiro, mascara depois) */
+    const int W = u->modeS == 1 ? 2 * w : (u->modeS == 2 && tx->clipw > w ? tx->clipw : w);
+    const int H = u->modeT == 1 ? 2 * h : (u->modeT == 2 && tx->cliph > h ? tx->cliph : h);
     const uint32_t key = (uint32_t)u->modeS | ((uint32_t)u->modeT << 2) | ((uint32_t)tx->clipw << 4) | ((uint32_t)tx->cliph << 18);
     int x, y;
     u->pmS = W - 1;
@@ -1519,6 +1524,13 @@ static void tex_pad(FastTex *u) {
             int sy;
             if (u->modeT == 2) {
                 sy = y < 0 ? 0 : (y > tx->cliph - 1 ? tx->cliph - 1 : y);
+                if (sy >= h) { /* (trava alem da mascara: h = 1 << mascara) */
+                    const int q = sy / h;
+                    sy &= h - 1;
+                    if ((u->cmt & 1) && (q & 1)) {
+                        sy = h - 1 - sy;
+                    }
+                }
             } else {
                 sy = y & (H - 1);
                 if (u->modeT == 1 && sy >= h) {
@@ -1529,6 +1541,13 @@ static void tex_pad(FastTex *u) {
                 int sx;
                 if (u->modeS == 2) {
                     sx = x < 0 ? 0 : (x > tx->clipw - 1 ? tx->clipw - 1 : x);
+                    if (sx >= w) { /* (trava alem da mascara: w = 1 << mascara) */
+                        const int q = sx / w;
+                        sx &= w - 1;
+                        if ((u->cms & 1) && (q & 1)) {
+                            sx = w - 1 - sx;
+                        }
+                    }
                 } else {
                     sx = x & (W - 1);
                     if (u->modeS == 1 && sx >= w) {
