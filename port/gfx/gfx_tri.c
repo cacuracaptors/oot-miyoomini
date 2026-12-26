@@ -1133,12 +1133,6 @@ void gx_draw_rect_prim(GxPrim *p, int x0, int y0, int x1, int y1) {
     gx.drawKind = 'R';
     p->useZ = 0;
     p->zTol = 0;
-    {
-        extern int port_opt_test_skip_lens __attribute__((weak)); /* (o oot_replay nao tem as opcoes) */
-        if (&port_opt_test_skip_lens != NULL && port_opt_test_skip_lens && (gx.omL & GX_ZS_PRIM) && (port_opt_test_skip_lens == 1) == !(gx.omL & GX_RM_Z_UPD)) {
-            return;
-        }
-    }
     if ((gx.omL & GX_ZS_PRIM) && (gx.omL & (GX_RM_Z_CMP | GX_RM_Z_UPD)) && gx.zimg != NULL) {
         p->useZ = 1;
         p->c[GXP_Z] = (int64_t)((uint32_t)(gx.primZ & 0x7FFFu) << 3) << 8; /* (15 bits -> os 18 do z do pixel) */

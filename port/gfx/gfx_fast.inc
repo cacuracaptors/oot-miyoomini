@@ -3705,8 +3705,7 @@ static int ls_cols(const GxPrim *p, const FastTex *u, float a, int c0, int c1, i
 }
 
 static void gx_span_fast(const GxPrim *p, const FastProg *f, FastCtx *ctx, int y, int xs, int xe) {
-    extern int port_opt_test_skip_lens __attribute__((weak));
-    const LsMap *m = &port_opt_test_skip_lens != NULL && port_opt_test_skip_lens == 3 ? NULL : f->lskip; /* (3: medicao) */
+    const LsMap *m = f->lskip;
     if (m != NULL && p->hasTex && !ctx->covW && !ctx->covR && p->fdx[2] == 0.0f && p->fdy[2] == 0.0f &&
         p->f0[2] == 1.0f && p->fdy[0] == 0.0f && p->fdx[1] == 0.0f && xs < xe) {
         const FastTex *u = &f->t[0];
