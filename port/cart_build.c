@@ -93,8 +93,10 @@ int yaz0_decode(const uint8_t* src, size_t srclen, uint8_t* dst, size_t dstlen) 
     return 0;
 }
 
-/* Le o arquivo todo e normaliza para z64 (big-endian). */
-static uint8_t* load_rom(const char* path, size_t* size, char* err, size_t errsz) {
+static void progress(CartProgress cb, void* ud, const char* stage, int pct);
+
+/* Le o arquivo todo (em pedacos, com a porcentagem andando de 1 a 4) e normaliza para z64 (big-endian). */
+static uint8_t* load_rom(const char* path, size_t* size, char* err, size_t errsz, CartProgress cb, void* ud) {
     FILE* f = fopen(path, "rb");
     uint8_t* b;
     long n;
@@ -112,9 +114,23 @@ static uint8_t* load_rom(const char* path, size_t* size, char* err, size_t errsz
         return NULL;
     }
     b = (uint8_t*)malloc((size_t)n);
-    if (b == NULL || fread(b, 1, (size_t)n, f) != (size_t)n) {
+    {
+        size_t got = 0;
+        while (b != NULL && got < (size_t)n) {
+            const size_t k = (size_t)n - got < (4u << 20) ? (size_t)n - got : (4u << 20);
+            if (fread(b + got, 1, k, f) != k) {
+                break;
+            }
+            got += k;
+            progress(cb, ud, TR("Reading the ROM", "Lendo a ROM"), 1 + (int)(3 * got / (size_t)n));
+        }
+        if (got != (size_t)n) {
+            free(b);
+            b = NULL;
+        }
+    }
+    if (b == NULL) {
         fclose(f);
-        free(b);
         seterr(err, errsz, TR("Could not read the ROM (memory or disk).", "Falha ao ler a ROM (memória ou disco)."));
         return NULL;
     }
@@ -166,7 +182,7 @@ int cart_build(const char* rom_path, const char* out_path, const char* swapmap_p
         return 1;
     }
     progress(cb, ud, TR("Reading the ROM", "Lendo a ROM"), 1);
-    rom = load_rom(rom_path, &romSize, err, errsz);
+    rom = load_rom(rom_path, &romSize, err, errsz, cb, ud);
     if (rom == NULL) {
         free(mapRaw);
         return 1;
@@ -233,9 +249,28 @@ int cart_build(const char* rom_path, const char* out_path, const char* swapmap_p
     /* 2) cria o arquivo de saida (num temporario; so renomeia no fim) */
     snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
     fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0 || ftruncate(fd, (off_t)total) != 0) {
+    if (fd < 0) {
         seterr(err, errsz, TR("Could not create %s (%s). Is the SD card full?", "Não consegui criar %s (%s). Falta espaço no cartão?"), tmp, strerror(errno));
         goto done;
+    }
+    {
+        /* o arquivo inteiro em zeros, em pedacos: no cartao (FAT) o ftruncate sozinho ja grava os zeros todos de uma vez,
+         * um ou dois minutos sem a porcentagem andar (parecia travado em 1%) */
+        static const uint8_t zero[1u << 16];
+        size_t done = 0, lastPct = 0;
+        while (done < total) {
+            const size_t k = total - done < sizeof zero ? total - done : sizeof zero;
+            const ssize_t w = write(fd, zero, k);
+            if (w <= 0) {
+                seterr(err, errsz, TR("Could not create %s (%s). Is the SD card full?", "Não consegui criar %s (%s). Falta espaço no cartão?"), tmp, strerror(errno));
+                goto done;
+            }
+            done += (size_t)w;
+            if (done * 26 / total != lastPct) {
+                lastPct = done * 26 / total;
+                progress(cb, ud, TR("Preparing the cartridge", "Preparando o cartucho"), 4 + (int)lastPct);
+            }
+        }
     }
     out = (uint8_t*)mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (out == MAP_FAILED) {
@@ -244,7 +279,7 @@ int cart_build(const char* rom_path, const char* out_path, const char* swapmap_p
         goto done;
     }
 
-    progress(cb, ud, TR("Copying the ROM", "Copiando a ROM"), 5);
+    progress(cb, ud, TR("Copying the ROM", "Copiando a ROM"), 30);
     memcpy(out, rom, romSize);
 
     /* 3) descomprime os arquivos comprimidos */
@@ -263,7 +298,7 @@ int cart_build(const char* rom_path, const char* out_path, const char* swapmap_p
             seterr(err, errsz, TR("Could not decompress file %u (code %d).", "Falha ao descomprimir o arquivo %u (código %d)."), (unsigned)i, r);
             goto done;
         }
-        progress(cb, ud, "Descomprimindo", 5 + (int)(80 * (i + 1) / nEnt));
+        progress(cb, ud, TR("Decompressing", "Descomprimindo"), 30 + (int)(55 * (i + 1) / nEnt));
     }
 
     /* 3b) converte os dados de assets para o formato nativo (little-endian) com o mapa.
