@@ -232,7 +232,6 @@ extern int port_opt_degraus;      /* port/gfx/gfx_hook.c: degraus entre 30 e 20 
 extern int port_opt_folga;        /* port/gfx/gfx_hook.c: vsyncs de atraso extra das imagens */
 extern int gx_steal;              /* port/gfx/gfx_fast.inc: a principal pega linhas da auxiliar no fim */
 extern int gx_own_group;          /* port/gfx/gfx_fast.inc: linhas das 2 threads em blocos seguidos (row_blocks) */
-extern int gx_texcoord_arm;       /* port/gfx/gfx_fast.inc: celulas do filtro pre-calculado pelo ARM (texcoord_arm) */
 #ifdef TARGET_MIYOO
 extern int port_opt_direcional_suave; /* port/miyoo/input_miyoo.c: a direcao gira aos poucos */
 extern int port_opt_rumble;           /* port/miyoo/rumble_miyoo.c: o motor do aparelho como Rumble Pak */
@@ -684,8 +683,6 @@ static const struct {
       "1 = when the main drawing thread finishes first, it takes half of the helper's remaining lines (instead of just waiting), 0 = just wait" },
     { "Performance", "row_blocks", "", &gx_own_group,
       "how the screen lines are split between the 2 drawing threads: 32 = in blocks of 64 lines (default: each texture tends to be read by one core only, about 4% more pixels in the same time); 16, 8, 4, 2 = blocks of about 32, 16, 8, 4 lines; 1 = pairs of lines taken in turns, like before v1.2.5" },
-    { "Performance", "texcoord_arm", "", &gx_texcoord_arm,
-      "1 = with texture_filter, the texture position is worked out exactly every 8 pixels and stepped with integer math in between (a few scattered pixels may change slightly); 0 = every pixel, like before" },
     { "Performance", "pin_cores", "nucleos_fixos", &port_opt_nucleos_fixos,
       "1 = the drawing thread stays on core 0 and its helper on core 1 (they don't fight for the same core), 0 = free" },
     { "Performance", "realtime_priority", "prioridade_real", &os_rt,
@@ -1087,7 +1084,6 @@ static const struct {
     { "stream_draw", 1 },
     { "steal_lines", 1 },
     { "row_blocks", 32 },
-    { "texcoord_arm", 0 },
     { "pin_cores", 1 },
     { "realtime_priority", 1 },
     { "realtime_draw", 0 },

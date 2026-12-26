@@ -300,12 +300,6 @@ int main(int argc, char **argv) {
             extern int gx_sort_chunk;
             gx_sort_opaque = 1;
             gx_sort_chunk = atoi(argv[++i]);
-        } else if (!strcmp(argv[i], "--com-texarm")) {
-            extern int gx_texcoord_arm;
-            gx_texcoord_arm = 1; /* celulas do filtro pre-calculado pelo ARM, perspectiva a cada 8 pixels (lote 274) */
-        } else if (!strcmp(argv[i], "--sem-blocos")) {
-            extern int gx_own_group;
-            gx_own_group = 1; /* linhas das 2 threads intercaladas de 2 em 2, como antes (lote 273) */
         } else if (!strcmp(argv[i], "--sem-pld")) {
             extern int gx_pld;
             gx_pld = 0;
