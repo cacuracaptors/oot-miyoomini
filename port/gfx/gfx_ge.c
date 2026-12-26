@@ -206,7 +206,10 @@ int gx_ge_scan_begin(void) {
 }
 
 static int overlap(const GeCand *a, const GeCand *b) {
-    return a->x0 < b->x1 && b->x0 < a->x1 && a->y0 < b->y1 && b->y0 < a->y1;
+    /* (um retangulo vazio nao cobre nada: o jogo desenha um de largura 0 no fim da barra de magia, e ele mandava a
+     * vinheta da Lente da Verdade, que cobre a tela inteira, de volta para os nucleos) */
+    return a->x0 < b->x1 && b->x0 < a->x1 && a->y0 < b->y1 && b->y0 < a->y1 && a->x0 < a->x1 && a->y0 < a->y1 &&
+           b->x0 < b->x1 && b->y0 < b->y1;
 }
 
 /* fim da varredura: escolhe as pecas (do fim para o comeco: uma peca so vai se nenhuma dos nucleos depois
