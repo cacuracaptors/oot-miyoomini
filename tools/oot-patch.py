@@ -1383,6 +1383,14 @@ patch_file("src/code/z_actor.c", [
      "        POLY_XLU_DISP++;\n"),
 ])
 
+# 7b4) o jogo desistiu (Fault_AddHungupAndCrash): o motivo e as pilhas das threads no log (port_main.c, issue #4)
+patch_file("src/code/fault_n64.c", [
+    ("falha do jogo no log",
+     "NORETURN void Fault_AddHungupAndCrashImpl(const char* exp1, const char* exp2) {\n",
+     "NORETURN void Fault_AddHungupAndCrashImpl(const char* exp1, const char* exp2) {\n"
+     "    { extern void Port_FaultLog(const char* a, const char* b); Port_FaultLog(exp1, exp2); } /* port */\n"),
+])
+
 # 7c) teste: gravacao e repeticao de uma jogada quadro a quadro (port/replay.c, OOT_PAD_RECORD / OOT_PAD_PLAY), para
 #     medir o desempenho sempre na mesma jogada. O controle entra no jogo pelo padmgr; com a gravacao ou a repeticao
 #     ligada, os numeros aleatorios comecam do mesmo valor e as leituras da ROM "em segundo plano" terminam na hora.

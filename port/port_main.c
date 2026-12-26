@@ -233,6 +233,15 @@ static void on_fault(int sig, siginfo_t* si, void* uc) {
     _exit(139);
 }
 
+/* o jogo desistiu (Fault_AddHungupAndCrash: "RCP travado", fila cheia...; tools/oot-patch.py): no N64 iria para a tela
+ * de erro, que o port nao desenha (a imagem para e so o som segue). Fica no log o motivo e onde as threads estao
+ * (issue #4) */
+void Port_FaultLog(const char* exp1, const char* exp2) {
+    fprintf(stderr, "[FALHA DO JOGO] %s | %s\n", exp1 != NULL ? exp1 : "(nada)", exp2 != NULL ? exp2 : "(nada)");
+    os_dump_threads(SIGUSR2);
+    fflush(stderr);
+}
+
 /* SIGUSR2: o diagnostico de travada manda este sinal a cada thread do jogo */
 static void on_dump(int sig) {
     void* bt[30];
@@ -436,6 +445,23 @@ static void* stats_thread(void* arg) {
             }
         } else {
             stalled = 0;
+        }
+        {
+            /* a imagem parada com o resto andando (issue #4: retraces, som e DMA seguiam, nenhuma imagem nova): uma vez
+             * por parada, onde cada thread do jogo esta, para achar quem segura o desenho */
+            static unsigned lastPres;
+            static int presStall;
+            const unsigned pres = os_hw_stats()->presents;
+            if (pres == lastPres && (int)os_hw_stats()->retraces != lastRetraces) {
+                if (++presStall == 1) {
+                    fprintf(stderr, "[AVISO] nenhuma imagem nova desde a ultima medida (%u), com o video andando: onde "
+                                    "as threads estao:\n", pres);
+                    os_dump_threads(SIGUSR2);
+                }
+            } else {
+                presStall = 0;
+            }
+            lastPres = pres;
         }
         lastRetraces = (int)os_hw_stats()->retraces;
     }
