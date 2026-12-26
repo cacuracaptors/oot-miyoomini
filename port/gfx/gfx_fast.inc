@@ -118,8 +118,8 @@ typedef struct {
     FastTex tF[2];
     SampNFn sampnF[2];
     uint8_t fExact[2];          /* tF/sampnF e o filtro exato da propria textura (opcao filtro_exato_perto), nao a nova */
-    /* (teste test_far_point) longe da camera: a textura crua lida pelo texel mais proximo, sem filtro; NULL = nao */
-    FastTex tP[2];
+    /* (teste test_far_point) longe da camera: a textura crua (t, com +meio texel: far_tex) lida pelo texel mais
+     * proximo, sem filtro; NULL = nao */
     SampNFn sampnP[2];
     int fused;                  /* 1 = desenhado por gx_span_fused (8 pixels por vez, tudo em registradores) */
     /* preparado por fused_check para o caminho fundido */
@@ -2088,6 +2088,16 @@ static const SampNFn g_sampn[2][2][2] = {
     { { sampn_000, sampn_010 }, { sampn_100, sampn_110 } },
     { { sampn_001, sampn_011 }, { sampn_101, sampn_111 } },
 };
+
+/* (teste test_far_point) a textura de um triangulo longe: a mesma copia com borda, lida pelo texel mais proximo do
+ * ponto que o filtro leria (+ meio texel: o filtro do N64 poe o texel i em i, o mais proximo arredonda) */
+static inline FastTex far_tex(const FastTex *u) {
+    FastTex t = *u;
+    t.offS -= 16.0f;
+    t.offT -= 16.0f;
+    return t;
+}
+
 #endif
 
 typedef struct {
@@ -2608,10 +2618,6 @@ static void fused_check(FastProg *f) {
                     if (gx_tex_far > 0) {
                         /* (teste) de longe: a copia crua pelo texel mais proximo do ponto que o filtro leria
                          * (+ meio texel: o filtro do N64 poe o texel i em i, o mais proximo arredonda) */
-                        f->tP[k] = f->t[k];
-                        f->tP[k].offS -= 16.0f;
-                        f->tP[k].offT -= 16.0f;
-                        f->tP[k].pf = NULL;
                         f->sampnP[k] = g_sampn[0][f->t[k].modeS == 2][f->t[k].modeT == 2];
                     }
                 }
@@ -3522,7 +3528,8 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
                     continue;
                 }
                 if (ctx->far && f->sampnP[t] != NULL) {
-                    f->sampnP[t](&f->tP[t], S, T, tmp, ng2);
+                    const FastTex tp = far_tex(&f->t[t]);
+                    f->sampnP[t](&tp, S, T, tmp, ng2);
                 } else if (ctx->hdF && f->sampnF[t] != NULL) {
                     f->sampnF[t](&f->tF[t], S, T, tmp, ng2);
                 } else {
@@ -3570,7 +3577,8 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
                 if (f->sampn[t] == NULL) {
                     memset(txb[t], 0, (size_t)nl * 8u * 4u);
                 } else if (ctx->far && f->sampnP[t] != NULL) {
-                    f->sampnP[t](&f->tP[t], S, T, txb[t], nl);
+                    const FastTex tp = far_tex(&f->t[t]);
+                    f->sampnP[t](&tp, S, T, txb[t], nl);
                 } else if (meia && !(ctx->hdF && f->sampnF[t] != NULL) && !f->t[t].hdPoint &&
                            tex_meia(f->sampn[t], &f->t[t], S, T, txb[t], nl)) {
                     /* (amostras pares + medias) */
@@ -4555,7 +4563,7 @@ static int hd_close(const GxPrim *p, FastProg *f, const TriEdges *g) {
             if (f->sampnF[k] != NULL && fmaxf(ds * f->tF[k].scaleS, dt * f->tF[k].scaleT) < (f->fExact[k] ? limX : lim)) {
                 close = 1;
             }
-            if (far && f->sampnP[k] != NULL && fmaxf(ds * f->tP[k].scaleS, dt * f->tP[k].scaleT) <= limFar) {
+            if (far && f->sampnP[k] != NULL && fmaxf(ds * f->t[k].scaleS, dt * f->t[k].scaleT) <= limFar) {
                 far = 0;
             }
         }
