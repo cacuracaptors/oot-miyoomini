@@ -29,13 +29,14 @@ rm -rf "$W" && mkdir -p "$W" || exit 1
 IMG="$PORT/dist/Zelda - Ocarina of Time.png"
 [ -f "$IMG" ] || { echo "ERRO: falta $IMG"; exit 1; }
 
-# passos 1 a 3 para uma versao: fazer PASTA_DO_BUILD ROM SUFIXO ("" = USA 1.1 -> oot, oot_dados.rcp; "12" = USA 1.2 ->
-# oot12, oot12_dados.rcp)
+# passos 1 a 3 para uma versao: fazer PASTA_DO_BUILD ROM SUFIXO REVISAO ("" 1 = USA 1.1 -> oot, oot_dados.rcp; "12" 2 =
+# USA 1.2 -> oot12, oot12_dados.rcp)
 fazer() {
     B=$1
     ROMV=$2
     S=$3
-    echo "[1/5] executavel${S:+ (USA 1.$S)}"
+    REV=$4
+    echo "[1/5] executavel${S:+ (USA 1.$REV)}"
     "$TC-objcopy" --strip-debug "$B/oot_headless" "$W/oot${S}_full" || return 1
     python3 - "$W/oot${S}_full" <<'PY' || return 1
 import sys
@@ -48,14 +49,14 @@ i = d.find(b"OOTDEV1\0")
 d[i:i + 8] = b"OOTREL1\0"
 open(p, "wb").write(d)
 PY
-    echo "[2/5] cartucho de referencia${S:+ (USA 1.$S)}"
+    echo "[2/5] cartucho de referencia${S:+ (USA 1.$REV)}"
     DS=$("$TC-nm" "$B/oot_headless" | awk '$3=="_dmadataSegmentRomStart"{print $1}')
     DE=$("$TC-nm" "$B/oot_headless" | awk '$3=="_dmadataSegmentRomEnd"{print $1}')
-    gcc -O2 -no-pie -DPORT_OOT_REV=${S:-1} -I"$PORT/port" "$PORT/tools/mkcart_main.c" "$PORT/port/cart_build.c" \
+    gcc -O2 -no-pie -DPORT_OOT_REV=$REV -I"$PORT/port" "$PORT/tools/mkcart_main.c" "$PORT/port/cart_build.c" \
         "$PORT/port/swapmap.c" "$PORT/port/inflate.c" -Wl,--defsym,_dmadataSegmentRomStart=0x$DS \
         -Wl,--defsym,_dmadataSegmentRomEnd=0x$DE -o "$W/mkcart$S" || return 1
     "$W/mkcart$S" "$ROMV" "$W/oot$S.cart" "$B/oot_swapmap.bin" 2> "$W/mkcart$S.log" || { tail -3 "$W/mkcart$S.log"; return 1; }
-    echo "[3/5] dados do jogo -> receita${S:+ (USA 1.$S)}"
+    echo "[3/5] dados do jogo -> receita${S:+ (USA 1.$REV)}"
     python3 "$PORT/tools/oot-romdata-regioes.py" "$B/oot_headless.map" "$W/oot${S}_full" > "$W/regioes$S.txt" || return 1
     gcc -O2 -o "$W/oot-romdata" "$PORT/tools/oot-romdata.c" || return 1
     "$W/oot-romdata" make "$W/oot$S.cart" "$W/oot${S}_full" "$W/regioes$S.txt" "$W/oot${S}_dados.rcp" "$W/oot$S" \
@@ -74,7 +75,7 @@ open(sys.argv[2], "wb").write(z.read(n))
 PY
     ROM="$W/rom.n64"
 fi
-fazer "$OUT" "$ROM" "" || exit 1
+fazer "$OUT" "$ROM" "" 1 || exit 1
 
 # USA 1.2 (se compilada: VERSION=ntsc-1.2 sh tools/oot-build.sh); a ROM e a que o decomp usou
 OUT12=${OUT12:-$ROOT/oot-arm-12}
@@ -82,7 +83,7 @@ ROM12=${ROM12:-$ROOT/oot/baseroms/ntsc-1.2/baserom.z64}
 EXTRA12=""
 if [ "$(cat "$OUT12/link.status" 2>/dev/null)" = 0 ] && [ -f "$OUT12/oot_headless.map" ]; then
     [ -f "$ROM12" ] || { echo "ERRO: falta a ROM americana 1.2 ($ROM12)"; exit 1; }
-    fazer "$OUT12" "$ROM12" 12 || exit 1
+    fazer "$OUT12" "$ROM12" 12 2 || exit 1
     EXTRA12=1
 else
     echo "AVISO: sem a versao USA 1.2 no release (compile com VERSION=ntsc-1.2 sh tools/oot-build.sh)"
