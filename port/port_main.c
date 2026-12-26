@@ -186,10 +186,19 @@ static void symbolize(void** bt, int n) {
     pclose(p);
 }
 
+/* 1 = o jogo ja esta fechando (miyoo_quit / miyoo_restart): o save e o estado ja foram gravados */
+static volatile int g_quitting;
+
 static void on_fault(int sig, siginfo_t* si, void* uc) {
     void* bt[40];
     int n;
     (void)uc;
+    if (g_quitting) {
+        /* fechando: a memoria da tela ja foi devolvida e uma thread do desenho ainda terminava um quadro (achado no
+         * aparelho em 25/12/2026, 1 vez em 4). Nada a salvar nem a mostrar: so sai */
+        dprintf(2, "(falha %d ao fechar, ignorada)\n", sig);
+        _exit(0);
+    }
     dprintf(2, "\n*** FALHA: sinal %d, endereco %p ***\n", sig, si->si_addr);
 #if defined(__arm__)
     {
@@ -511,8 +520,7 @@ static int fatal(const char* msg) {
 
 #ifdef TARGET_MIYOO
 void miyoo_quit(int code) {
-    static volatile int quitting;
-    if (__atomic_exchange_n(&quitting, 1, __ATOMIC_SEQ_CST)) {
+    if (__atomic_exchange_n(&g_quitting, 1, __ATOMIC_SEQ_CST)) {
         return;
     }
     pt_dump(); /* (opcao perf_trace: o que estiver no anel) */
@@ -535,6 +543,7 @@ static char g_exePath[512]; /* o caminho do programa, lido ao abrir (depois de u
                              * para o programa antigo, que foi trocado: update_miyoo.c) */
 
 void miyoo_restart(void) {
+    g_quitting = 1;
     pt_dump();
     {
         void port_ss_release(void);
