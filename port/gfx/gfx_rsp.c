@@ -1140,8 +1140,14 @@ int gx_run_dl(uint32_t addr, volatile int *yield) {
             }
             default:
                 if (op >= 0xC0) {
-                    if ((op == GX_SETCIMG || op == GX_SETZIMG) && gx_ge_scanning()) {
-                        /* troca de alvo no meio do 2D: sem acelerador neste desenho */
+                    if ((op == GX_SETCIMG || op == GX_SETZIMG) && gx_ge_scanning() &&
+                        !(op == GX_SETCIMG ? (uint8_t *)(uintptr_t)gx_resolve(w1) == gx.cimgRaw &&
+                                                 (uint16_t)((w0 & 0xFFF) + 1) == gx.cimgRawW &&
+                                                 (uint8_t)((w0 >> 21) & 7) == gx.cimg.fmt && (uint8_t)((w0 >> 19) & 3) == gx.cimg.siz
+                                           : (uint8_t *)(uintptr_t)gx_resolve(w1) == gx.zimgRaw)) {
+                        /* troca de alvo no meio do 2D: sem acelerador neste desenho (o mesmo alvo de novo nao e troca: o
+                         * jogo o repete entre a lista dos transparentes e a do HUD, e a marca do 2D pode vir antes, na
+                         * vinheta da Lente da Verdade) */
                         gx_ge_scan_end(1);
                         goto ge_rewind;
                     }
