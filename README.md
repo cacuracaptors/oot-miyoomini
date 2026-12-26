@@ -124,7 +124,7 @@ disappear, targetable Gold Skulltulas, Keese and Guay don't attack, Dampé alway
 1. Download the release zip and extract it to the root of your OnionOS SD card. This places the `ZeldaOoT` folder
    in `Roms/PORTS/Games/`, and the shortcut and its image in `Roms/PORTS/Shortcuts/` and `Roms/PORTS/Imgs/`.
 2. You need your own legitimate copy of **The Legend of Zelda: Ocarina of Time (USA)**, the **1.1 (Rev A)** or the
-   **1.2** version, as a ROM file. Copy it into `Roms/PORTS/Games/ZeldaOoT/`. Any of `.z64`, `.n64` or `.v64` works, also inside a
+   **1.2 (REV B)** version, as a ROM file. Copy it into `Roms/PORTS/Games/ZeldaOoT/`. Any of `.z64`, `.n64` or `.v64` works, also inside a
    `.zip`; the file name doesn't matter.
 3. Optional, for German and French: also copy your **The Legend of Zelda: Ocarina of Time (Europe) (En,Fr,De)
    (Rev A)** ROM into the same folder.
