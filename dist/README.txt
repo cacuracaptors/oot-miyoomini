@@ -4,15 +4,16 @@ https://github.com/cacuracaptors/oot-miyoomini
 
 A native port of the Ocarina of Time decompilation by the zeldaret team
 (https://github.com/zeldaret/oot) to the Miyoo Mini Plus running OnionOS.
-It plays the USA 1.1 (Rev A) version, built from your own ROM, and can also
-add German and French from your European ROM. No game data is included:
+It plays the USA 1.1 (Rev A) or the USA 1.2 version, built from your own ROM
+(the right one is picked from the ROM you copy), and can also add German and
+French from your European ROM. No game data is included:
 you need your own copy of the game.
 
 INSTALLATION
 ------------
 1. Extract the release zip to the root of your OnionOS SD card.
-2. Copy your ROM of "The Legend of Zelda: Ocarina of Time (USA) (Rev A)"
-   (the 1.1 version) into this folder (Roms/PORTS/Games/ZeldaOoT/).
+2. Copy your ROM of "The Legend of Zelda: Ocarina of Time (USA)", the 1.1
+   (Rev A) or the 1.2 version, into this folder (Roms/PORTS/Games/ZeldaOoT/).
    .z64, .n64 or .v64 all work, also inside a .zip; the file name doesn't
    matter.
 3. Optional, for German and French: also copy your "The Legend of Zelda:
@@ -20,7 +21,8 @@ INSTALLATION
 4. Open "Zelda - Ocarina of Time" from the Ports list (use "Refresh roms"
    at the bottom of the list if it doesn't show up).
 
-The first start builds the game data from the ROM (oot.cart, about 73 MB).
+The first start builds the game data from the ROM (oot.cart for the 1.1,
+oot12.cart for the 1.2, about 75 MB).
 It takes a few minutes, shows a progress screen and only happens once; then
 the European ROM, if it is there, gives the German and French files. After
 that the ROMs can be removed. Choose the language in Menu+Start > General >

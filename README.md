@@ -5,7 +5,8 @@ A native port of [**zeldaret/oot**](https://github.com/zeldaret/oot) - the Ocari
 
 The Miyoo Mini Plus has no 3D GPU, so this port draws the game with a software renderer written for it:
 NEON-accelerated and spread over both CPU cores, with a dynamic resolution up to the full 640x480 screen. It plays
-the **USA 1.1 (Rev A)** version of Ocarina of Time, built from your own ROM.
+the **USA 1.1 (Rev A)** or the **USA 1.2** version of Ocarina of Time, built from your own ROM (the port has a build
+for each one and picks the right one by itself, from the ROM you copy).
 
 **Languages:** English, Japanese, Spanish, Italian, Brazilian Portuguese, German and French (German and French
 come from your own European ROM; see [Languages](#languages)). Pick one in Menu+Start > General > Language.
@@ -122,17 +123,20 @@ disappear, targetable Gold Skulltulas, Keese and Guay don't attack, Dampé alway
 
 1. Download the release zip and extract it to the root of your OnionOS SD card. This places the `ZeldaOoT` folder
    in `Roms/PORTS/Games/`, and the shortcut and its image in `Roms/PORTS/Shortcuts/` and `Roms/PORTS/Imgs/`.
-2. You need your own legitimate copy of **The Legend of Zelda: Ocarina of Time (USA) (Rev A)** - the 1.1 version -
-   as a ROM file. Copy it into `Roms/PORTS/Games/ZeldaOoT/`. Any of `.z64`, `.n64` or `.v64` works, also inside a
+2. You need your own legitimate copy of **The Legend of Zelda: Ocarina of Time (USA)**, the **1.1 (Rev A)** or the
+   **1.2** version, as a ROM file. Copy it into `Roms/PORTS/Games/ZeldaOoT/`. Any of `.z64`, `.n64` or `.v64` works, also inside a
    `.zip`; the file name doesn't matter.
 3. Optional, for German and French: also copy your **The Legend of Zelda: Ocarina of Time (Europe) (En,Fr,De)
    (Rev A)** ROM into the same folder.
 4. On OnionOS, open **Zelda - Ocarina of Time** from the Ports list (use "Refresh roms" at the bottom of the list if
    it doesn't show up).
 
-The first start builds the game data from the ROM (`oot.cart`, about 73 MB). It takes a few minutes, shows a
-progress screen, and only happens once; then the European ROM, if it is there, gives the German and French files.
+The first start builds the game data from the ROM (`oot.cart` for the 1.1, `oot12.cart` for the 1.2, about 75 MB). It
+takes a few minutes, shows a progress screen, and only happens once; then the European ROM, if it is there, gives the German and French files.
 After that the ROMs can be removed from the folder. Choose the language in Menu+Start > General > Language.
+
+To move from the 1.1 to the 1.2, copy the 1.2 ROM into the folder: the next start builds its data and plays the 1.2
+from then on. The in-game saves are the same for both versions (save states are not).
 
 When you update the port to a new version, just replace the files: the game data stays on the SD card.
 
@@ -197,13 +201,16 @@ This port cross-compiles for ARMv7 hard-float on Windows + WSL2, with the
 [union-miyoomini-toolchain](https://github.com/shauninman/union-miyoomini-toolchain) (the same glibc as OnionOS).
 
 1. Build the [zeldaret/oot](https://github.com/zeldaret/oot) decompilation for `ntsc-1.1` with your own ROM, in
-   `~/fallout-miyoo/oot`.
+   `~/fallout-miyoo/oot` (and for `ntsc-1.2`, for the 1.2 build: `make VERSION=ntsc-1.2 REGION=US`).
 2. Copy the toolchain out of its Docker container to `~/fallout-miyoo/miyoomini-toolchain`.
 3. `sh tools/oot-build.sh` - patches a copy of the decompilation (`tools/oot-patch.py`, `tools/oot-patch-soh.py`),
    compiles it with the port (`port/`, `platform/`) and links `~/fallout-miyoo/oot-arm/oot_headless`.
+   `VERSION=ntsc-1.2 sh tools/oot-build.sh` builds the 1.2 one in `~/fallout-miyoo/oot-arm-12` (`oot12` in the game
+   folder; `oot` hands over to it when the folder has the 1.2 ROM or data: `port/port_version.h`).
 4. `sh tools/oot-release.sh 1.0.0` - the release zip, without any game data: the data that comes from the ROM is
    taken out of the executable and rebuilt on the device from the player's own cartridge file, following the
-   recipe `oot_dados.rcp`, which holds no game data (`tools/oot-romdata.c`, `port/romdata.c`).
+   recipe `oot_dados.rcp`, which holds no game data (`tools/oot-romdata.c`, `port/romdata.c`). It includes the 1.2
+   build (`oot12`, `oot12_dados.rcp`) when it was built.
 
 ## Credits
 
