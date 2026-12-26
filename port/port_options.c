@@ -701,7 +701,7 @@ static const struct {
       "testing: N = the game opens straight at entrance N (decimal), skipping the title screen, with a test save that has every item, kept in saves/oot_test.sav (your own saves are not touched; save states are off in this mode). -1 = off (normal game). Some entrances: 205 Hyrule Field, 219 Kakariko, 234 Zora's River, 258 Lake Hylia, 264 Zora's Domain, 270 Zora's Fountain, 16 Water Temple (the full list, in hexadecimal, is in tools/oot-tour-list.txt)" },
     { "Diagnostics", "test_warp_adult", "", &port_opt_test_warp_adult, "with test_warp: 1 = adult Link, 0 = child Link" },
     { "Diagnostics", "test_warp_hour", "", &port_opt_test_warp_hour, "with test_warp: the hour of the day the game starts at (0 to 23, e.g. 12 = noon); -1 = the test save's own time" },
-    { "Diagnostics", "test_lens", "", &port_opt_test_lens, "with test_warp: 1 = the Lens of Truth stays on (testing); 0 = normal" },
+    { "Diagnostics", "test_lens", "", &port_opt_test_lens, "with test_warp: 1 = the Lens of Truth stays on (testing); 2 = also as in rooms that show hidden objects; 0 = normal" },
     { "Diagnostics", "hidden_stats", "", &gx_hidden_stats,
       "1 = every 3 s an [oculto] line in log.txt: how many triangles end up fully hidden behind what was already drawn and how much drawing time they take (measuring costs a little CPU), 0 = off" },
     { "Diagnostics", "slow_capture_ms", "captura_lenta", &gx_slowcap_ms,

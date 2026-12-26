@@ -1351,6 +1351,9 @@ patch_file("src/code/z_actor.c", [
      "        extern int port_opt_test_lens, port_warp_entrance;\n"
      "        if (port_opt_test_lens && port_warp_entrance >= 0) {\n"
      "            play->actorCtx.lensActive = true;\n"
+     "            if (port_opt_test_lens == 2) { /* (2: a sala como as que mostram objetos escondidos) */\n"
+     "                play->roomCtx.curRoom.lensMode = LENS_MODE_SHOW_ACTORS;\n"
+     "            }\n"
      "        }\n"
      "    }\n"),
 ])
