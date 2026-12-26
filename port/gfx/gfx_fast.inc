@@ -118,7 +118,7 @@ typedef struct {
     FastTex tF[2];
     SampNFn sampnF[2];
     uint8_t fExact[2];          /* tF/sampnF e o filtro exato da propria textura (opcao filtro_exato_perto), nao a nova */
-    /* (teste test_far_point) longe da camera: a textura crua (t, com +meio texel: far_tex) lida pelo texel mais
+    /* (teste test_far_point) longe da camera: a textura crua (t, com +meio texel: far_job) lida pelo texel mais
      * proximo, sem filtro; NULL = nao */
     SampNFn sampnP[2];
     int fused;                  /* 1 = desenhado por gx_span_fused (8 pixels por vez, tudo em registradores) */
@@ -183,6 +183,7 @@ typedef struct {
     int covW, covR; /* fundo adiado: marcar os pixels escritos / desenhar so onde nada escreveu */
     int hdF;        /* trabalho com a textura nova ampliada: usa a versao com filtro (tF/sampnF) */
     int far;        /* (teste test_far_point) triangulo longe da camera: textura sem filtro (tP/sampnP) */
+    FastTex tP[2];  /* (teste) a textura do triangulo longe, feita uma vez por trabalho (far_job) */
     const uint8_t *own; /* dono de cada par de linhas (NULL = g_own); muda quando a principal pega linhas */
     /* medicao (opcao hidden_stats): grupos de 8 pixels que passaram pelo teste de z / que sobraram vivos, e a soma
      * por tipo de triangulo desta thread: [0] todos, [1] escondidos inteiros (nenhum grupo vivo), [2] sem linha desta
@@ -191,6 +192,23 @@ typedef struct {
     uint64_t mT[4];
     uint32_t mN[4], mGs[2], mLs;
 } FastCtx;
+
+/* (teste test_far_point) no comeco de cada trabalho: triangulo longe -> a textura sem filtro pronta no ctx (uma vez
+ * por trabalho, nao a cada trecho) */
+static inline void far_job(FastCtx *ctx, const FastProg *f, int flags) {
+    int k;
+    ctx->far = (flags & 16) != 0; /* (JOBF_FAR) */
+    if (ctx->far) {
+        for (k = 0; k < 2; k++) {
+            if (f->sampnP[k] != NULL) {
+                ctx->tP[k] = f->t[k];
+                ctx->tP[k].offS -= 16.0f;
+                ctx->tP[k].offT -= 16.0f;
+            }
+        }
+    }
+}
+
 
 static FastProg g_fp;
 
@@ -2089,14 +2107,6 @@ static const SampNFn g_sampn[2][2][2] = {
     { { sampn_001, sampn_011 }, { sampn_101, sampn_111 } },
 };
 
-/* (teste test_far_point) a textura de um triangulo longe: a mesma copia com borda, lida pelo texel mais proximo do
- * ponto que o filtro leria (+ meio texel: o filtro do N64 poe o texel i em i, o mais proximo arredonda) */
-static inline FastTex far_tex(const FastTex *u) {
-    FastTex t = *u;
-    t.offS -= 16.0f;
-    t.offT -= 16.0f;
-    return t;
-}
 
 #endif
 
@@ -3528,8 +3538,7 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
                     continue;
                 }
                 if (ctx->far && f->sampnP[t] != NULL) {
-                    const FastTex tp = far_tex(&f->t[t]);
-                    f->sampnP[t](&tp, S, T, tmp, ng2);
+                    f->sampnP[t](&ctx->tP[t], S, T, tmp, ng2);
                 } else if (ctx->hdF && f->sampnF[t] != NULL) {
                     f->sampnF[t](&f->tF[t], S, T, tmp, ng2);
                 } else {
@@ -3577,8 +3586,7 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
                 if (f->sampn[t] == NULL) {
                     memset(txb[t], 0, (size_t)nl * 8u * 4u);
                 } else if (ctx->far && f->sampnP[t] != NULL) {
-                    const FastTex tp = far_tex(&f->t[t]);
-                    f->sampnP[t](&tp, S, T, txb[t], nl);
+                    f->sampnP[t](&ctx->tP[t], S, T, txb[t], nl);
                 } else if (meia && !(ctx->hdF && f->sampnF[t] != NULL) && !f->t[t].hdPoint &&
                            tex_meia(f->sampn[t], &f->t[t], S, T, txb[t], nl)) {
                     /* (amostras pares + medias) */
@@ -4977,7 +4985,7 @@ static void run_bg(FastCtx *ctx, int band, int nb, const GxJob *e) {
         }
         f = &g_progs[t->prog];
         ctx->hdF = (t->flags & JOBF_HDF) != 0;
-        ctx->far = (t->flags & JOBF_FAR) != 0;
+        far_job(ctx, f, t->flags);
         if (t->kind == JOB_TRI) {
             if ((t->flags & JOBF_LAZY) && (!rows_any(own, t->lys, t->lye, band, nb) || !tri_ready(t))) {
                 continue;
@@ -5072,7 +5080,7 @@ static void run_jobs(FastCtx *ctx, int band, int nb, int i0, int i1) {
         }
         ctx->covW = (j->flags & JOBF_COVW) != 0;
         ctx->hdF = (j->flags & JOBF_HDF) != 0;
-        ctx->far = (j->flags & JOBF_FAR) != 0;
+        far_job(ctx, &g_progs[j->prog], j->flags);
         switch (j->kind) {
             case JOB_TRI: {
                 const FastProg *f = &g_progs[j->prog];
