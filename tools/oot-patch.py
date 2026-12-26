@@ -1355,6 +1355,31 @@ patch_file("src/code/z_actor.c", [
      "    }\n"),
 ])
 
+# 7b3) Lente da Verdade: a vinheta vermelha pelo acelerador 2D (gfx_ge.c), como o HUD. A marca do 2D (0x54585433) vem
+#      logo antes da passada de cor da vinheta: dali ao fim do quadro, o que der vai para o acelerador (a vinheta, o HUD).
+#      Nas salas que mostram objetos escondidos (LENS_MODE_SHOW_ACTORS) o jogo grava a profundidade e a cor numa passada
+#      so; com o acelerador ligado ela vira duas, como nas outras salas: a da profundidade (sem mudar a cor) e, depois dos
+#      objetos escondidos, a da cor. Mesma imagem: a vinheta so pinta onde a profundidade gravada barra os objetos.
+patch_file("src/code/z_actor.c", [
+    ("lente: declaracao",
+     "void Actor_DrawLensActors(PlayState* play, s32 numInvisibleActors, Actor** invisibleActors) {\n",
+     "extern int gx_ge_on; /* port */\n"
+     "void Actor_DrawLensActors(PlayState* play, s32 numInvisibleActors, Actor** invisibleActors) {\n"),
+    ("lente: profundidade sem cor nas salas que mostram",
+     "                        G_AC_THRESHOLD | G_ZS_PRIM | Z_UPD | G_RM_CLD_SURF | G_RM_CLD_SURF2);\n",
+     "                        gx_ge_on /* port: so a profundidade; a cor vem depois (vinheta pelo acelerador) */\n"
+     "                            ? (G_AC_THRESHOLD | G_ZS_PRIM | Z_UPD | IM_RD | CVG_DST_SAVE | ZMODE_OPA | FORCE_BL |\n"
+     "                               GBL_c1(G_BL_CLR_BL, G_BL_0, G_BL_CLR_MEM, G_BL_1MA) |\n"
+     "                               GBL_c2(G_BL_CLR_BL, G_BL_0, G_BL_CLR_MEM, G_BL_1MA))\n"
+     "                            : (G_AC_THRESHOLD | G_ZS_PRIM | Z_UPD | G_RM_CLD_SURF | G_RM_CLD_SURF2));\n"),
+    ("lente: vinheta pelo acelerador",
+     "    if (play->roomCtx.curRoom.lensMode != LENS_MODE_SHOW_ACTORS) {\n",
+     "    if (gx_ge_on || play->roomCtx.curRoom.lensMode != LENS_MODE_SHOW_ACTORS) { /* port */\n"
+     "        POLY_XLU_DISP->words.w0 = 0; /* port: daqui ao fim do quadro, 2D que pode ir para o acelerador (gfx_ge.c) */\n"
+     "        POLY_XLU_DISP->words.w1 = 0x54585433;\n"
+     "        POLY_XLU_DISP++;\n"),
+])
+
 # 7c) teste: gravacao e repeticao de uma jogada quadro a quadro (port/replay.c, OOT_PAD_RECORD / OOT_PAD_PLAY), para
 #     medir o desempenho sempre na mesma jogada. O controle entra no jogo pelo padmgr; com a gravacao ou a repeticao
 #     ligada, os numeros aleatorios comecam do mesmo valor e as leituras da ROM "em segundo plano" terminam na hora.
