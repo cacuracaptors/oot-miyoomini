@@ -1198,12 +1198,12 @@ static void fast_build(void) {
         u->cliph = u->tx->cliph;
         if (tl->masks && !(tl->cms & 2) && u->w == (hk << tl->masks)) {
             u->modeS = (tl->cms & 1) ? 1 : 0;
-        } else if (!tl->masks || u->w == (hk << tl->masks)) {
-            u->modeS = 2; /* sem mascara: prende; com clamp + mascara: prende e mascara */
+        } else if ((!tl->masks || u->w == (hk << tl->masks)) && u->clipw <= u->w) {
+            u->modeS = 2; /* sem mascara: prende; com clamp + mascara: prende e mascara (trava alem da mascara: generico) */
         }
         if (tl->maskt && !(tl->cmt & 2) && u->h == (hk << tl->maskt)) {
             u->modeT = (tl->cmt & 1) ? 1 : 0;
-        } else if (!tl->maskt || u->h == (hk << tl->maskt)) {
+        } else if ((!tl->maskt || u->h == (hk << tl->maskt)) && u->cliph <= u->h) {
             u->modeT = 2;
         }
         f->samp[k] = g_sampTab[f->bilerp && !u->hdPoint ? 1 : 0][u->modeS][u->modeT];

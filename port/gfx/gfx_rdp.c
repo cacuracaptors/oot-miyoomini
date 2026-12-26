@@ -451,6 +451,16 @@ static GxTex *tex_decode(const GxTile *tl, int tw, int th, uint64_t key, int tt)
     tx->h = dh;
     tx->clipw = tw < dw ? tw : dw;
     tx->cliph = th < dh ? th : dh;
+    /* trava (clamp) com mascara e tile maior que a mascara: o RDP trava no fim da TILE e so depois aplica a mascara (e o
+     * espelho). Ex.: o circulo da Lente da Verdade (Actor_DrawLensOverlay): 1/4 do circulo, 64x64, espelhado numa tile
+     * de 128x128; travando em 64 as outras 3 partes repetiam a ultima linha/coluna (issue #5). A amostragem com
+     * clip > largura e a generica (wrap_coord: trava, depois mascara/espelho) */
+    if ((tl->cms & 2) && tl->masks && tw > dw) {
+        tx->clipw = tw;
+    }
+    if ((tl->cmt & 2) && tl->maskt && th > dh) {
+        tx->cliph = th;
+    }
     if (tx->clipw < 1) tx->clipw = 1;
     if (tx->cliph < 1) tx->cliph = 1;
     tx->key = key;

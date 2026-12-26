@@ -1342,6 +1342,19 @@ patch_file("src/code/title_setup.c", [
      "    }\n"),
 ])
 
+# 7b2) teste (opcao test_lens, so com test_warp): a Lente da Verdade fica ligada, para conferir o desenho dela (issue #5)
+patch_file("src/code/z_actor.c", [
+    ("teste: lente sempre ligada",
+     "    invisibleActorCounter = 0;\n",
+     "    invisibleActorCounter = 0;\n"
+     "    { /* port: opcao test_lens (teste) */\n"
+     "        extern int port_opt_test_lens, port_warp_entrance;\n"
+     "        if (port_opt_test_lens && port_warp_entrance >= 0) {\n"
+     "            play->actorCtx.lensActive = true;\n"
+     "        }\n"
+     "    }\n"),
+])
+
 # 7c) teste: gravacao e repeticao de uma jogada quadro a quadro (port/replay.c, OOT_PAD_RECORD / OOT_PAD_PLAY), para
 #     medir o desempenho sempre na mesma jogada. O controle entra no jogo pelo padmgr; com a gravacao ou a repeticao
 #     ligada, os numeros aleatorios comecam do mesmo valor e as leituras da ROM "em segundo plano" terminam na hora.
