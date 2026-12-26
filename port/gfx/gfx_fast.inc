@@ -2677,6 +2677,85 @@ static inline __attribute__((always_inline)) int zph_tpl(const SpanCtx *sc, int 
     return nl;
 }
 
+/* opcao texcoord_arm (ideia do Minimals: perspectiva exata nas pontas de cada grupo de 8 pixels, passo em ponto fixo no
+ * meio, enderecos das celulas com contas inteiras do ARM). Com o filtro pre-calculado (texture_filter) e textura que
+ * repete: em vez de S e T de cada pixel em float no NEON (com 1/q por pixel), arredondados e passados do NEON para o
+ * ARM, cada grupo calcula a posicao exata no 1o pixel e no pixel seguinte ao ultimo e anda em linha reta entre os
+ * dois (20 bits de fracao). Celula: c = floor(posicao em celulas); x = (c & ((pmS << PFS) | (N - 1))) + N, como em
+ * sampf_tpl com a mascara (N = celulas por texel). Sem perspectiva a conta e a mesma de antes; com perspectiva a
+ * diferenca e uma fracao de celula no meio do grupo (lote 274: 0 a 1,2% dos pixels mudam, pontos soltos nas paredes
+ * muito inclinadas). 0 = como antes (padrao ate a medicao no aparelho). */
+int gx_texcoord_arm = 0;
+#define TCA_FRAC 20
+#define TCA_MAXN 16 /* grupos por bloco (NCH <= 16) */
+static inline __attribute__((always_inline)) int sampf_seg_ok(const FastTex *u, SampNFn fn) {
+    return u->pf != NULL && u->pfs >= 1 && u->pfs <= 3 && fn == g_sampf[u->pfs][0][0];
+}
+/* posicao em celulas (s, t) no pixel x; 0 se q ~ 0 */
+static inline __attribute__((always_inline)) int tca_at(const FastTex *u, const SpanCtx *sc, float ks, int x, int qOne,
+                                                        float *s, float *t) {
+    const GxPrim *p = sc->p;
+    const float fx = (float)x - p->fx0;
+    float S = sc->rowF[0] + p->fdx[0] * fx, T = sc->rowF[1] + p->fdx[1] * fx;
+    if (!qOne) {
+        const float q = sc->rowF[2] + p->fdx[2] * fx;
+        if (!(q > 1e-6f || q < -1e-6f)) {
+            return 0;
+        }
+        S /= q;
+        T /= q;
+    }
+    *s = (S * u->scaleS - u->offS) * ks;
+    *t = (T * u->scaleT - u->offT) * ks;
+    return 1;
+}
+/* amostra os nl grupos vivos; 0 = algum grupo fora do alcance do ponto fixo (nada foi gravado: use o caminho normal) */
+static int sampf_seg(const FastTex *u, const SpanCtx *sc, int xc, const uint8_t *live, int nl, int qOne,
+                     uint32_t *restrict out) {
+    const int PFS = u->pfs, N = 1 << PFS;
+    const float ks = (float)N * (1.0f / 32.0f), fr = (float)(1 << TCA_FRAC);
+    const uint32_t Mx = ((uint32_t)u->pmS << PFS) | (uint32_t)(N - 1), My = ((uint32_t)u->pmT << PFS) | (uint32_t)(N - 1);
+    const uint32_t *restrict pf = u->pf;
+    const int pfw = u->pfw;
+    int32_t gc[TCA_MAXN][2], ga[TCA_MAXN][2], gd[TCA_MAXN][2];
+    int li, j;
+    if (nl > TCA_MAXN) {
+        return 0;
+    }
+    for (li = 0; li < nl; li++) {
+        const int xb = xc + 8 * live[li];
+        float s0, t0, s1, t1, ds, dt;
+        if (!tca_at(u, sc, ks, xb, qOne, &s0, &t0) || !tca_at(u, sc, ks, xb + 8, qOne, &s1, &t1)) {
+            return 0;
+        }
+        ds = (s1 - s0) * 0.125f;
+        dt = (t1 - t0) * 0.125f;
+        if (!(ds > -64.0f && ds < 64.0f && dt > -64.0f && dt < 64.0f && s0 > -1e8f && s0 < 1e8f && t0 > -1e8f &&
+              t0 < 1e8f)) {
+            return 0; /* (8 passos tem de caber nos 32 bits) */
+        }
+        gc[li][0] = gx_floori(s0);
+        gc[li][1] = gx_floori(t0);
+        ga[li][0] = (int32_t)((s0 - (float)gc[li][0]) * fr);
+        ga[li][1] = (int32_t)((t0 - (float)gc[li][1]) * fr);
+        gd[li][0] = (int32_t)(ds * fr + (ds >= 0.0f ? 0.5f : -0.5f));
+        gd[li][1] = (int32_t)(dt * fr + (dt >= 0.0f ? 0.5f : -0.5f));
+    }
+    for (li = 0; li < nl; li++, out += 8) {
+        const int32_t cs = gc[li][0], ct = gc[li][1], DS = gd[li][0], DT = gd[li][1];
+        int32_t as = ga[li][0], at = ga[li][1];
+        #pragma GCC unroll 8
+        for (j = 0; j < 8; j++) {
+            const uint32_t x = ((uint32_t)(cs + (as >> TCA_FRAC)) & Mx) + (uint32_t)N;
+            const uint32_t yy = ((uint32_t)(ct + (at >> TCA_FRAC)) & My) + (uint32_t)N;
+            out[j] = pf[yy * (uint32_t)pfw + x];
+            as += DS;
+            at += DT;
+        }
+    }
+    return 1;
+}
+
 /* etapa 2: S e T dos grupos vivos (8 por grupo, na ordem de live) */
 static inline __attribute__((always_inline)) void tcph_tpl(const SpanCtx *sc, int xc, const uint8_t *live, int nl, float *S,
                                                            float *T, const int PERSP) {
@@ -3327,7 +3406,27 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
             /* amostrar so os pares (tex_meia): com filtro, sem teste de alfa/cobertura (as bordas recortadas ficam
              * exatas) e com textura (coordenadas de verdade) */
             const int meia = gx_tex_meia && f->bilerp && p->hasTex && !f->ac && !f->cvgXAlpha;
-            if (!p->hasTex) {
+            /* (texcoord_arm: as texturas que dao sao amostradas aqui, sem S e T; as outras seguem abaixo) */
+            int armDone[2] = { 0, 0 }, needST = 1;
+            if (gx_texcoord_arm && p->hasTex && !meia && (sc.qOne || !gx_fast_exact)) {
+                needST = 0;
+                for (t = 0; t < 2; t++) {
+                    const int F = ctx->hdF && f->sampnF[t] != NULL;
+                    const FastTex *u = F ? &f->tF[t] : &f->t[t];
+                    const SampNFn fn = F ? f->sampnF[t] : f->sampn[t];
+                    if (!(t ? useT1 : useT0)) {
+                        continue;
+                    }
+                    if (fn != NULL && sampf_seg_ok(u, fn) && sampf_seg(u, &sc, xc, live, nl, sc.qOne, txb[t])) {
+                        armDone[t] = 1;
+                    } else {
+                        needST = 1;
+                    }
+                }
+            }
+            if (!needST) {
+                /* (todas as texturas ja amostradas) */
+            } else if (!p->hasTex) {
                 memset(S, 0, (size_t)nl * 8u * sizeof(float));
                 memset(T, 0, (size_t)nl * 8u * sizeof(float));
             } else if (sc.qOne) {
@@ -3350,7 +3449,7 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
                 }
             }
             for (t = 0; t < 2; t++) {
-                if (!(t ? useT1 : useT0)) {
+                if (!(t ? useT1 : useT0) || armDone[t]) {
                     continue;
                 }
                 if (f->sampn[t] == NULL) {
