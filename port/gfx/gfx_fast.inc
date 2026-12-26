@@ -37,6 +37,7 @@ int gx_hd_perto = 1;
  * N pixels ou mais na tela (perto da camera: as celulas viram quadradinhos) usam o filtro exato do N64 (3 pontos,
  * fracao de 1/32). Sem memoria a mais; custa so nesses triangulos. 0 = nunca */
 int gx_filtro_exato_perto = 6;
+int gx_tex_far = 0; /* (teste test_far_point) 0 = desligado; N = sem filtro com mais de N/100 de texel por pixel */
 int gx_filtro_perto_fino = 0; /* opcao filtro_perto_fino: 1 = de perto a tabela 4x4 (rapida); 0 = o filtro exato (mais lento) */
 /* 1 = usa o caminho fundido (gx_span_fused) quando o estado permite */
 int gx_fused = 1;
@@ -117,6 +118,9 @@ typedef struct {
     FastTex tF[2];
     SampNFn sampnF[2];
     uint8_t fExact[2];          /* tF/sampnF e o filtro exato da propria textura (opcao filtro_exato_perto), nao a nova */
+    /* (teste test_far_point) longe da camera: a textura crua lida pelo texel mais proximo, sem filtro; NULL = nao */
+    FastTex tP[2];
+    SampNFn sampnP[2];
     int fused;                  /* 1 = desenhado por gx_span_fused (8 pixels por vez, tudo em registradores) */
     /* preparado por fused_check para o caminho fundido */
     uint8_t fops[8][6];         /* operacoes do combinador: tipo, destino, a, b, c, d */
@@ -178,6 +182,7 @@ typedef struct {
 #endif
     int covW, covR; /* fundo adiado: marcar os pixels escritos / desenhar so onde nada escreveu */
     int hdF;        /* trabalho com a textura nova ampliada: usa a versao com filtro (tF/sampnF) */
+    int far;        /* (teste test_far_point) triangulo longe da camera: textura sem filtro (tP/sampnP) */
     const uint8_t *own; /* dono de cada par de linhas (NULL = g_own); muda quando a principal pega linhas */
     /* medicao (opcao hidden_stats): grupos de 8 pixels que passaram pelo teste de z / que sobraram vivos, e a soma
      * por tipo de triangulo desta thread: [0] todos, [1] escondidos inteiros (nenhum grupo vivo), [2] sem linha desta
@@ -2579,6 +2584,7 @@ static void fused_check(FastProg *f) {
     for (k = 0; k < 2; k++) {
         f->sampn[k] = NULL;
         f->sampnF[k] = NULL;
+        f->sampnP[k] = NULL;
         f->fExact[k] = 0;
         if (!f->useT[k] || f->t[k].px == NULL) {
             continue;
@@ -2598,6 +2604,15 @@ static void fused_check(FastProg *f) {
                         f->tF[k] = f->t[k];
                         f->sampnF[k] = g_sampn[1][f->t[k].modeS == 2][f->t[k].modeT == 2];
                         f->fExact[k] = 1;
+                    }
+                    if (gx_tex_far > 0) {
+                        /* (teste) de longe: a copia crua pelo texel mais proximo do ponto que o filtro leria
+                         * (+ meio texel: o filtro do N64 poe o texel i em i, o mais proximo arredonda) */
+                        f->tP[k] = f->t[k];
+                        f->tP[k].offS -= 16.0f;
+                        f->tP[k].offT -= 16.0f;
+                        f->tP[k].pf = NULL;
+                        f->sampnP[k] = g_sampn[0][f->t[k].modeS == 2][f->t[k].modeT == 2];
                     }
                 }
                 if (f->t[k].hdPoint && gx_hd_perto > 0) {
@@ -3506,7 +3521,9 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
                 if (!(t ? useT1 : useT0)) {
                     continue;
                 }
-                if (ctx->hdF && f->sampnF[t] != NULL) {
+                if (ctx->far && f->sampnP[t] != NULL) {
+                    f->sampnP[t](&f->tP[t], S, T, tmp, ng2);
+                } else if (ctx->hdF && f->sampnF[t] != NULL) {
                     f->sampnF[t](&f->tF[t], S, T, tmp, ng2);
                 } else {
                     f->sampn[t](&f->t[t], S, T, tmp, ng2);
@@ -3552,6 +3569,8 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
                 }
                 if (f->sampn[t] == NULL) {
                     memset(txb[t], 0, (size_t)nl * 8u * 4u);
+                } else if (ctx->far && f->sampnP[t] != NULL) {
+                    f->sampnP[t](&f->tP[t], S, T, txb[t], nl);
                 } else if (meia && !(ctx->hdF && f->sampnF[t] != NULL) && !f->t[t].hdPoint &&
                            tex_meia(f->sampn[t], &f->t[t], S, T, txb[t], nl)) {
                     /* (amostras pares + medias) */
@@ -4206,6 +4225,7 @@ enum { JOB_TRI, JOB_RECT, JOB_FILL, JOB_BGEND };
 #define JOBF_COVW 2  /* marca na mascara os pixels que escreve */
 #define JOBF_HDF 4   /* textura nova ampliada (perto da camera): filtro leve (ver hd_close) */
 #define JOBF_LAZY 8  /* triangulo ainda nao montado: raw tem os vertices; quem desenhar primeiro monta (tri_ready) */
+#define JOBF_FAR 16  /* (teste test_far_point) longe da camera: textura sem filtro (ver hd_close) */
 
 /* opcao lazy_triangle_setup: a montagem dos triangulos (gradientes, arestas) sai da thread do desenho e vai para a
  * fila: quem desenha o triangulo primeiro monta (gfx_tri.c tri_setup). A thread do desenho so le os comandos e
@@ -4516,7 +4536,10 @@ static int bg_pre(const FastProg *f, int useZ, int ys, int ye) {
 static int hd_close(const GxPrim *p, FastProg *f, const TriEdges *g) {
     const float lim = gx_hd_perto > 0 ? 32.0f / (float)gx_hd_perto : 0.0f; /* em 1/32 de texel por pixel */
     const float limX = gx_filtro_exato_perto > 0 ? 32.0f / (float)gx_filtro_exato_perto : 0.0f; /* (filtro exato) */
-    int v, k, close = 0;
+    /* (teste test_far_point = N) longe: mais de N/100 de texel por pixel nos 3 vertices (um texel em menos de 100/N
+     * pixels), em toda textura que tem a versao sem filtro */
+    const float limFar = 32.0f * (float)gx_tex_far / 100.0f;
+    int v, k, close = 0, far = gx_tex_far > 0 && (f->sampnP[0] != NULL || f->sampnP[1] != NULL);
     for (v = 0; v < 3 && !close; v++) {
         const float fx = g->px[v] - p->fx0, fy = g->py[v] - p->fy0;
         const float q = p->f0[2] + p->fdx[2] * fx + p->fdy[2] * fy;
@@ -4532,7 +4555,13 @@ static int hd_close(const GxPrim *p, FastProg *f, const TriEdges *g) {
             if (f->sampnF[k] != NULL && fmaxf(ds * f->tF[k].scaleS, dt * f->tF[k].scaleT) < (f->fExact[k] ? limX : lim)) {
                 close = 1;
             }
+            if (far && f->sampnP[k] != NULL && fmaxf(ds * f->tP[k].scaleS, dt * f->tP[k].scaleT) <= limFar) {
+                far = 0;
+            }
         }
+    }
+    if (!close && far) {
+        return 2;
     }
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
     if (close && gx_tex_prefilter) {
@@ -4573,8 +4602,9 @@ static void batch_tri(const GxPrim *p, const TriEdges *g) {
         if (!sortable || (gx_sort_chunk > 0 && g_runFrom >= 0 && g_nJobs - g_runFrom >= gx_sort_chunk)) {
             run_close();
         }
-        if ((f->sampnF[0] != NULL || f->sampnF[1] != NULL) && hd_close(p, &g_progs[prog], g)) {
-            fl |= JOBF_HDF;
+        if (f->sampnF[0] != NULL || f->sampnF[1] != NULL || f->sampnP[0] != NULL || f->sampnP[1] != NULL) {
+            const int c = hd_close(p, &g_progs[prog], g);
+            fl |= c == 1 ? JOBF_HDF : (c == 2 ? JOBF_FAR : 0);
         }
         j = batch_push(JOB_TRI);
         j->flags = fl;
@@ -4789,7 +4819,7 @@ static int fast_tri_lazy(const TriRaw *R) {
     batch_reserve();
     prog = cur_prog();
     f = &g_progs[prog];
-    if (f->sampnF[0] != NULL || f->sampnF[1] != NULL) {
+    if (f->sampnF[0] != NULL || f->sampnF[1] != NULL || f->sampnP[0] != NULL || f->sampnP[1] != NULL) {
         return 0; /* (hd_close precisa do triangulo montado) */
     }
     fl = bg_pre(&g_progs[prog], R->useZ, ys, ye);
@@ -4939,6 +4969,7 @@ static void run_bg(FastCtx *ctx, int band, int nb, const GxJob *e) {
         }
         f = &g_progs[t->prog];
         ctx->hdF = (t->flags & JOBF_HDF) != 0;
+        ctx->far = (t->flags & JOBF_FAR) != 0;
         if (t->kind == JOB_TRI) {
             if ((t->flags & JOBF_LAZY) && (!rows_any(own, t->lys, t->lye, band, nb) || !tri_ready(t))) {
                 continue;
@@ -5033,6 +5064,7 @@ static void run_jobs(FastCtx *ctx, int band, int nb, int i0, int i1) {
         }
         ctx->covW = (j->flags & JOBF_COVW) != 0;
         ctx->hdF = (j->flags & JOBF_HDF) != 0;
+        ctx->far = (j->flags & JOBF_FAR) != 0;
         switch (j->kind) {
             case JOB_TRI: {
                 const FastProg *f = &g_progs[j->prog];
