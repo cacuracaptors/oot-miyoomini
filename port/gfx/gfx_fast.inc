@@ -134,6 +134,9 @@ typedef struct {
      * visiveis (com folga) nao mudam a tela; o trecho e encurtado para a parte de dentro. Limites em 1/32 de texel
      * (a mesma escala do amostrador: S * escala - deslocamento) */
     int crop;
+    /* partes da textura que o teste de alfa sempre descarta (lote 280; ver lskip_build): retangulos com a textura em
+     * linha reta (S so com x, T so com y), como os da Lente da Verdade. NULL = nao vale */
+    const struct LsMap *lskip;
     float cropS0, cropS1, cropT0, cropT1, cropW, cropH;
     /* combinador com forma conhecida (KERN_*): as contas de cor saem direto em registradores, sem o
      * interpretador de operacoes; o alfa (se houver) continua pelo interpretador (fopsA) */
@@ -866,6 +869,180 @@ static int crop_alpha_zero(const FastProg *f) {
     return 1;
 }
 
+/* ---- partes da textura que o teste de alfa sempre descarta (lote 280)
+ * A Lente da Verdade desenha 2 retangulos da tela inteira com uma textura de circulo (a mascara, que grava a
+ * profundidade, e a vinheta vermelha): em boa parte da tela (o miolo do circulo na vinheta, a parte de fora na
+ * mascara) o alfa do combinador fica abaixo do limite do teste de alfa e o pixel nao muda nada (nem cor nem z), mas o
+ * desenho lia e filtrava a textura e passava pelo combinador em cada um. Aqui: com 1 textura (T0) e teste de alfa por
+ * limite (G_AC_THRESHOLD), o alfa do combinador depende so do alfa do texel; os alfas descartados formam um intervalo, e o
+ * filtro (4 texels vizinhos) mistura valores do intervalo dentro dele. Por textura: em cada linha, as colunas cujos
+ * texels num raio de 2 (o filtro le o vizinho a 1 texel) sao todos descartados; o trecho pula as colunas assim.
+ * A conta do alfa e feita com e sem a aproximacao do multiplicador 255 (gx_cc_aprox): so vale o que as duas descartam. */
+#define LS_MAXW 256
+typedef struct LsMap {
+    uint64_t key;
+    uint8_t lo, hi; /* alfas do texel descartados: [lo, hi] */
+    int16_t w, h, cms, cmt, tw, th;
+    int16_t run[LS_MAXW][4]; /* por linha: [0, a) e [b, w) descartadas na ponta; [c, d) no meio (vazio: c >= d) */
+} LsMap;
+static LsMap g_ls[8]; /* (os trabalhos da fila guardam o ponteiro: com 8 nao ha troca dentro de um desenho) */
+static int g_lsNext;
+
+static int ls_cc(const uint8_t *c, const int *V, int aprox) {
+    if (aprox && V[c[2]] == 255 && c[2] != V_ZERO) {
+        const int r = V[c[0]] - V[c[1]] + V[c[3]];
+        return r < 0 ? 0 : (r > 255 ? 255 : r);
+    }
+    return crop_cc(c, V);
+}
+
+/* alfa do combinador com o alfa do texel = a e as outras entradas variaveis = fill; -1 se depende de fill */
+static int ls_alpha(const FastProg *f, int a, int aprox) {
+    int r = -2, i, k;
+    for (i = 0; i < 2; i++) {
+        int V[V_N], v;
+        for (k = 0; k < V_N; k++) {
+            V[k] = i ? 255 : 0;
+        }
+        for (k = 0; k < 4; k++) {
+            V[V_PRIM + k] = gx.prim[k];
+            V[V_ENV + k] = gx.env[k];
+            V[V_T0 + k] = a;
+        }
+        V[V_PLODF] = gx.primLodFrac;
+        V[V_ONE] = 255;
+        V[V_ZERO] = 0;
+        if (f->cyc2) {
+            for (k = 0; k < 4; k++) {
+                V[V_COMB + k] = ls_cc(f->c0[k], V, aprox);
+            }
+        }
+        v = ls_cc(f->c1[3], V, aprox);
+        if (r != -2 && v != r) {
+            return -1;
+        }
+        r = v;
+    }
+    return r;
+}
+
+static int ls_texel(const FastTex *u, int x, int y) {
+    /* coluna/linha da area da tile (0..clip-1) -> texel guardado (como tex_pad: trava na tile, depois mascara/espelha) */
+    if (x >= u->w) {
+        const int q = x / u->w;
+        x &= u->w - 1;
+        if ((u->cms & 1) && (q & 1)) x = u->w - 1 - x;
+    }
+    if (y >= u->h) {
+        const int q = y / u->h;
+        y &= u->h - 1;
+        if ((u->cmt & 1) && (q & 1)) y = u->h - 1 - y;
+    }
+    return (int)(u->tx->px[(size_t)y * (size_t)u->w + (size_t)x] >> 24);
+}
+
+static const LsMap *lskip_build(const FastProg *f) {
+    const FastTex *u = &f->t[0];
+    int a, lo = -1, hi = -1, W, H, x, y, k;
+    LsMap *m;
+    static uint8_t Z[LS_MAXW][LS_MAXW], E[LS_MAXW][LS_MAXW];
+    if (gx.drawKind != 'R' || !f->useT[0] || f->useT[1] || f->ac != 1 || f->cvgXAlpha || f->blendc[3] == 0 || u->tx == NULL ||
+        u->tx->px == NULL || u->tx->hd != NULL || u->hdPoint || f->meiaAmp || u->modeS != 2 || u->modeT != 2 || !(u->cms & 2) || !(u->cmt & 2) ||
+        u->w <= 0 || u->h <= 0 || (u->w & (u->w - 1)) || (u->h & (u->h - 1))) {
+        return NULL;
+    }
+    W = u->clipw; /* (o RDP trava na borda da tile: alem dela, a ultima coluna/linha) */
+    H = u->cliph;
+    if (W > LS_MAXW || H > LS_MAXW || W < 8 || H < 8) {
+        return NULL;
+    }
+    /* alfas descartados: um intervalo nas duas contas */
+    for (a = 0; a < 256; a++) {
+        const int r0 = ls_alpha(f, a, 0), r1 = ls_alpha(f, a, 1);
+        const int d = r0 >= 0 && r1 >= 0 && r0 < f->blendc[3] && r1 < f->blendc[3];
+        if (r0 < 0 || r1 < 0) {
+            return NULL;
+        }
+        if (d) {
+            if (lo < 0) {
+                lo = a;
+            } else if (hi != a - 1) {
+                return NULL; /* (nao e um intervalo) */
+            }
+            hi = a;
+        }
+    }
+    if (lo < 0) {
+        return NULL;
+    }
+    for (k = 0; k < 8; k++) {
+        m = &g_ls[k];
+        if (m->key == u->tx->key && m->lo == lo && m->hi == hi && m->w == W && m->h == H && m->cms == u->cms &&
+            m->cmt == u->cmt && m->tw == u->w && m->th == u->h) {
+            return m;
+        }
+    }
+    m = &g_ls[g_lsNext];
+    g_lsNext = (g_lsNext + 1) & 7;
+    for (y = 0; y < H; y++) {
+        for (x = 0; x < W; x++) {
+            const int t = ls_texel(u, x, y);
+            Z[y][x] = t >= lo && t <= hi;
+        }
+    }
+    /* raio de 2 (com as pontas travadas: fora da area e a borda) */
+    for (y = 0; y < H; y++) {
+        for (x = 0; x < W; x++) {
+            int ok = 1, dy, dx;
+            for (dy = -2; dy <= 2 && ok; dy++) {
+                const int yy = y + dy < 0 ? 0 : (y + dy >= H ? H - 1 : y + dy);
+                for (dx = -2; dx <= 2; dx++) {
+                    const int xx = x + dx < 0 ? 0 : (x + dx >= W ? W - 1 : x + dx);
+                    if (!Z[yy][xx]) {
+                        ok = 0;
+                        break;
+                    }
+                }
+            }
+            E[y][x] = (uint8_t)ok;
+        }
+    }
+    for (y = 0; y < H; y++) {
+        int pa = 0, pb = W, c = 0, d = 0, s;
+        while (pa < W && E[y][pa]) pa++;
+        if (pa < W) {
+            while (pb > pa && E[y][pb - 1]) pb--;
+            /* maior trecho descartado no meio */
+            for (x = pa; x < pb;) {
+                if (E[y][x]) {
+                    s = x;
+                    while (x < pb && E[y][x]) x++;
+                    if (x - s > d - c) {
+                        c = s;
+                        d = x;
+                    }
+                } else {
+                    x++;
+                }
+            }
+        }
+        m->run[y][0] = (int16_t)pa;
+        m->run[y][1] = (int16_t)pb;
+        m->run[y][2] = (int16_t)c;
+        m->run[y][3] = (int16_t)d;
+    }
+    m->key = u->tx->key;
+    m->lo = (uint8_t)lo;
+    m->hi = (uint8_t)hi;
+    m->w = (int16_t)W;
+    m->h = (int16_t)H;
+    m->cms = (int16_t)u->cms;
+    m->cmt = (int16_t)u->cmt;
+    m->tw = (int16_t)u->w;
+    m->th = (int16_t)u->h;
+    return m;
+}
+
 static void fast_build(void) {
     FastProg *f = &g_fp;
     int k, ch, i;
@@ -1236,6 +1413,7 @@ static void fast_build(void) {
             }
         }
     }
+    f->lskip = lskip_build(f);
     fused_check(f);
 #ifdef GX_REPLAY_DIAG
     if (getenv("BGDBG")) {
@@ -3496,7 +3674,105 @@ static int span_crop(const GxPrim *p, const FastProg *f, int y, int *pxs, int *p
     return *pxs <= *pxe;
 }
 
+static void span_fast_body(const GxPrim *p, const FastProg *f, FastCtx *ctx, int y, int xs, int xe);
+
+/* colunas da textura [c0, c1) -> pixels da linha (S = a + b*(x - fx0), em 1/32 de texel depois da escala): a parte
+ * de dentro, encolhida 1 pixel de cada lado (arredondamentos) */
+static int ls_cols(const GxPrim *p, const FastTex *u, float a, int c0, int c1, int *px0, int *px1) {
+    const float b = p->fdx[0] * u->scaleS;
+    const float s0 = a * u->scaleS - u->offS; /* em x = fx0 */
+    float x0, x1;
+    if (b > 1e-6f) {
+        x0 = c0 <= -100000 ? -1e9f : p->fx0 + ((float)c0 * 32.0f - s0) / b;
+        x1 = c1 >= 100000 ? 1e9f : p->fx0 + ((float)c1 * 32.0f - s0) / b;
+    } else if (b < -1e-6f) {
+        x0 = c1 >= 100000 ? -1e9f : p->fx0 + ((float)c1 * 32.0f - s0) / b;
+        x1 = c0 <= -100000 ? 1e9f : p->fx0 + ((float)c0 * 32.0f - s0) / b;
+    } else {
+        return 0;
+    }
+    if (x0 < -1e8f) {
+        *px0 = -1000000;
+    } else {
+        *px0 = gx_floori(x0) + 2;
+    }
+    if (x1 > 1e8f) {
+        *px1 = 1000000;
+    } else {
+        *px1 = gx_floori(x1) - 2;
+    }
+    return *px0 <= *px1;
+}
+
 static void gx_span_fast(const GxPrim *p, const FastProg *f, FastCtx *ctx, int y, int xs, int xe) {
+    extern int port_opt_test_skip_lens __attribute__((weak));
+    const LsMap *m = &port_opt_test_skip_lens != NULL && port_opt_test_skip_lens == 3 ? NULL : f->lskip; /* (3: medicao) */
+    if (m != NULL && p->hasTex && !ctx->covW && !ctx->covR && p->fdx[2] == 0.0f && p->fdy[2] == 0.0f &&
+        p->f0[2] == 1.0f && p->fdy[0] == 0.0f && p->fdx[1] == 0.0f && xs < xe) {
+        const FastTex *u = &f->t[0];
+        const float a = p->f0[0];
+        const float t = (p->f0[1] + p->fdy[1] * ((float)y - p->fy0)) * u->scaleT - u->offT;
+        int r = gx_floori(t * (1.0f / 32.0f)), k, n = 0;
+        int cut[3][2];
+        int segA = xs;
+        if (r < 0) r = 0;
+        if (r >= m->h) r = m->h - 1;
+        /* pedacos descartados (em pixels), da esquerda para a direita depois de ordenar */
+        {
+            const int16_t *ru = m->run[r];
+            int q0, q1;
+            if (ru[0] > 0 && ls_cols(p, u, a, -100000, ru[0], &q0, &q1)) {
+                cut[n][0] = q0;
+                cut[n++][1] = q1;
+            }
+            if (ru[1] < m->w && ls_cols(p, u, a, ru[1], 100000, &q0, &q1)) {
+                cut[n][0] = q0;
+                cut[n++][1] = q1;
+            }
+            if (ru[2] < ru[3] && ls_cols(p, u, a, ru[2], ru[3], &q0, &q1)) {
+                cut[n][0] = q0;
+                cut[n++][1] = q1;
+            }
+        }
+        if (n == 0) {
+            span_fast_body(p, f, ctx, y, xs, xe);
+            return;
+        }
+        /* ordena (no maximo 3) */
+        for (k = 0; k < n; k++) {
+            int j;
+            for (j = k + 1; j < n; j++) {
+                if (cut[j][0] < cut[k][0]) {
+                    const int t0 = cut[k][0], t1 = cut[k][1];
+                    cut[k][0] = cut[j][0];
+                    cut[k][1] = cut[j][1];
+                    cut[j][0] = t0;
+                    cut[j][1] = t1;
+                }
+            }
+        }
+        for (k = 0; k < n; k++) {
+            const int c0 = cut[k][0] < xs ? xs : cut[k][0], c1 = cut[k][1] > xe ? xe : cut[k][1];
+            if (c0 > c1) {
+                continue;
+            }
+            if (c0 > segA) {
+                span_fast_body(p, f, ctx, y, segA, c0 - 1);
+            }
+            if (c1 + 1 > segA) {
+                /* (o recomeco na mesma paridade do comeco do trecho: com meia2 os pixels vao em pares a partir dele) */
+                segA = c1 + 1 - ((c1 + 1 - xs) & 1);
+            }
+        }
+        if (segA <= xe) {
+            span_fast_body(p, f, ctx, y, segA, xe);
+        }
+        return;
+    }
+    span_fast_body(p, f, ctx, y, xs, xe);
+}
+
+static void span_fast_body(const GxPrim *p, const FastProg *f, FastCtx *ctx, int y, int xs, int xe) {
     float rowF[3];
     uint32_t base[5];
     int k, xb, useZ, zw, qOne;
