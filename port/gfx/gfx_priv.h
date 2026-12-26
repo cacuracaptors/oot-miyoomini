@@ -86,6 +86,7 @@ extern int gx_logo_320; /* gfx_hires.c: o menu de pausa esta sendo desenhado nes
 #define GX_RM_AA_EN 0x0008u
 #define GX_RM_Z_CMP 0x0010u
 #define GX_RM_Z_UPD 0x0020u
+#define GX_ZS_PRIM 0x0004u /* othermode L: profundidade da primitiva (gDPSetPrimDepth) em vez da do pixel */
 #define GX_RM_IM_RD 0x0040u
 #define GX_RM_CLR_ON_CVG 0x0080u
 #define GX_RM_ZMODE_MASK 0x0C00u

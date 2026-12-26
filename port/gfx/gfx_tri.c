@@ -1124,12 +1124,21 @@ static int fast_ok(void);
 static void batch_tri(const GxPrim *p, const TriEdges *g);
 static void batch_rect(const GxPrim *p, int x0, int y0, int x1, int y1);
 
-/* retangulo (texrect ou fillrect em 1/2 ciclos): cor constante, sem z */
+/* retangulo (texrect ou fillrect em 1/2 ciclos): cor constante. Sem z, a nao ser com a profundidade da primitiva
+ * (G_ZS_PRIM + teste ou gravacao de z): o RDP usa entao o valor de gDPSetPrimDepth no retangulo inteiro. A Lente da
+ * Verdade grava assim, com um texrect, a mascara do circulo na profundidade (Actor_DrawLensActors): sem isso as paredes
+ * falsas nao sumiam e os objetos escondidos nao apareciam dentro do circulo (issue #5). */
 void gx_draw_rect_prim(GxPrim *p, int x0, int y0, int x1, int y1) {
     int y;
     gx.drawKind = 'R';
     p->useZ = 0;
     p->zTol = 0;
+    if ((gx.omL & GX_ZS_PRIM) && (gx.omL & (GX_RM_Z_CMP | GX_RM_Z_UPD)) && gx.zimg != NULL) {
+        p->useZ = 1;
+        p->c[GXP_Z] = (int64_t)((uint32_t)(gx.primZ & 0x7FFFu) << 3) << 8; /* (15 bits -> os 18 do z do pixel) */
+        p->dx[GXP_Z] = 0;
+        p->dy[GXP_Z] = 0;
+    }
     if (fast_ok()) {
         batch_rect(p, x0, y0, x1, y1);
         return;
