@@ -324,6 +324,8 @@ IT = {
                            "Le texture molto vicine alla telecamera sembrano a quadretti con l'ammorbidimento Leggero. Con un numero, queste texture (quando un pixel di texture copre altrettanti pixel dello schermo o più) usano l'ammorbidimento del \"Filtro da vicino\". \"no\" lo disattiva. Il gioco si riavvia per cambiarlo."),
     "close_filter_mode": ("Filtro da vicino (riavvia)",
                           "Ammorbidimento delle texture molto da vicino (vedere l'opzione sopra). Esatto (N64): il più morbido, un po' più lento. Tabella 4x4: più veloce, leggermente a quadretti. Il gioco si riavvia per cambiarlo."),
+    "far_texture_filter": ("Ammorbidire le texture lontane (riavvia)",
+                           "Le texture lontane dalla telecamera sono minuscole sul piccolo schermo: ammorbidirle quasi non si vede, ma costa tempo. Non a media distanza: niente ammorbidimento dove un pixel di texture copre meno di 3 pixel dello schermo (predefinito; meno rallentamenti). Non lontano: solo dove ne copre meno di 2. Ammorbidire: ovunque, come prima. Il gioco si riavvia per cambiarlo."),
     "sharp_text_boxes": ("Riquadri di testo nitidi",
                          "Attivo: i riquadri dei dialoghi che il chip 2D non può disegnare restano sempre a piena risoluzione (più nitidi), ma il gioco è un po' più pesante e la nitidezza del 3D può scendere. Disattivo: con l'immagine 3D (predefinito)."),
     "opaque_text_boxes": ("Riquadri di testo opachi",
@@ -459,5 +461,6 @@ CH_IT = {
     "dither": ["No", "Uniforme", "Come la console"],
     "texture_filter": ["Esatto", "Leggero", "Tabella 4x4"],
     "close_filter_mode": ["Esatto (N64)", "Tabella 4x4"],
+    "far_texture_filter": ["Ammorbidire", "Non lontano", "Non a media distanza"],
     "cheat_deku_stick": ["No", "Indistruttibile", "Indistruttibile, in fiamme"],
 }

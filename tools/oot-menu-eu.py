@@ -646,6 +646,10 @@ EU = {
     "Glättung der Texturen ganz aus der Nähe (siehe die Option oben). Exakt (N64): die weichste, etwas langsamer. 4x4-Tabelle: schneller, leicht kariert. Zum Wechseln startet das Spiel neu.",
     "Filtre de près (redémarre)",
     "Lissage des textures de très près (voir l'option ci-dessus). Exact (N64) : le plus doux, un peu plus lent. Table 4x4 : plus rapide, légèrement quadrillé. Le jeu redémarre pour changer."),
+"far_texture_filter": ("Texturen in der Ferne glätten (Neustart)",
+    "Texturen weit weg von der Kamera sind auf dem kleinen Bildschirm winzig: ihre Glättung sieht man kaum, sie kostet aber Zeit. Nicht mittelweit: keine Glättung, wo ein Texturpixel weniger als 3 Bildschirmpixel bedeckt (Standard; weniger Ruckler). Nicht in der Ferne: nur wo es weniger als 2 bedeckt. Glätten: überall, wie früher. Zum Wechseln startet das Spiel neu.",
+    "Lisser les textures au loin (redémarre)",
+    "Les textures loin de la caméra sont minuscules sur le petit écran : les lisser ne se voit presque pas, mais coûte du temps. Pas à mi-distance : pas de lissage là où un pixel de texture couvre moins de 3 pixels de l'écran (défaut ; moins de ralentissements). Pas au loin : seulement là où il en couvre moins de 2. Lisser : partout, comme avant. Le jeu redémarre pour changer."),
 "sharp_text_boxes": ("Scharfe Textboxen",
     "An: die Textboxen, die der 2D-Chip nicht zeichnen kann, bleiben immer in voller Auflösung (schärfer), aber das Spiel wird etwas schwerer und die Schärfe des 3D kann sinken. Aus: zusammen mit dem 3D-Bild (Standard).",
     "Boîtes de texte nettes",
@@ -791,5 +795,6 @@ CH_EU = {
 "dither": (["Aus", "Gleichmäßig", "Wie die Konsole"], ["Non", "Uniforme", "Comme la console"]),
 "texture_filter": (["Exakt", "Leicht", "4x4-Tabelle"], ["Exact", "Léger", "Table 4x4"]),
 "close_filter_mode": (["Exakt (N64)", "4x4-Tabelle"], ["Exact (N64)", "Table 4x4"]),
+"far_texture_filter": (["Glätten", "Nicht in der Ferne", "Nicht mittelweit"], ["Lisser", "Pas au loin", "Pas à mi-distance"]),
 "cheat_deku_stick": (["Aus", "Unzerbrechlich", "Unzerbrechlich, brennend"], ["Non", "Incassable", "Incassable, en feu"]),
 }

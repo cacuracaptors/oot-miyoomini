@@ -253,6 +253,7 @@ static const Item k_items[] = {
     RR(TAB_GFX, "texture_filter", "Texture filter (restarts)", "Filtro das texturas (reinicia)", 0, 2, 1),
     RR(TAB_GFX, "exact_filter_close", "Finer filter up close (restarts)", "Filtro fino de perto (reinicia)", 0, 16, 1),
     RR(TAB_GFX, "close_filter_mode", "Up-close filter (restarts)", "Filtro de perto (reinicia)", 0, 1, 1),
+    RR(TAB_GFX, "far_texture_filter", "Far texture smoothing (restarts)", "Suavizar ao longe (reinicia)", 0, 2, 1),
     T(TAB_GFX, "sharp_text_boxes", "Sharp text boxes", "Caixas de texto nítidas"),
     T(TAB_GFX, "opaque_text_boxes", "Opaque text boxes", "Caixas de texto opacas"),
     T(TAB_GFX, "opaque_pause_menu", "Opaque pause menu", "Menu de pausa opaco"),

@@ -37,7 +37,12 @@ int gx_hd_perto = 1;
  * N pixels ou mais na tela (perto da camera: as celulas viram quadradinhos) usam o filtro exato do N64 (3 pontos,
  * fracao de 1/32). Sem memoria a mais; custa so nesses triangulos. 0 = nunca */
 int gx_filtro_exato_perto = 6;
-int gx_tex_far = 0; /* (teste test_far_point) 0 = desligado; N = sem filtro com mais de N/100 de texel por pixel */
+/* opcao far_texture_filter (lotes 292-295): de longe a textura sai sem filtro (o texel mais proximo da copia crua): na
+ * tela pequena um texel que cobre menos de 3 pixels nao mostra quadriculado, e o filtro custa. 2 = sem filtro quando um
+ * texel cobre menos de 3 pixels (padrao: Kakariko 542 -> 548 de largura media e 25 -> 18 desenhos acima de 33,4 ms);
+ * 1 = menos de 2 pixels; 0 = filtro em tudo (como antes) */
+int gx_tex_far = 2;
+static int far_pct(void) { return gx_tex_far == 1 ? 50 : gx_tex_far == 2 ? 33 : 0; } /* (texel por pixel, em %) */
 int gx_filtro_perto_fino = 0; /* opcao filtro_perto_fino: 1 = de perto a tabela 4x4 (rapida); 0 = o filtro exato (mais lento) */
 /* 1 = usa o caminho fundido (gx_span_fused) quando o estado permite */
 int gx_fused = 1;
@@ -118,7 +123,7 @@ typedef struct {
     FastTex tF[2];
     SampNFn sampnF[2];
     uint8_t fExact[2];          /* tF/sampnF e o filtro exato da propria textura (opcao filtro_exato_perto), nao a nova */
-    /* (teste test_far_point) longe da camera: a textura crua (t, com +meio texel: far_job) lida pelo texel mais
+    /* (opcao far_texture_filter) longe da camera: a textura crua (t, com +meio texel: far_job) lida pelo texel mais
      * proximo, sem filtro; NULL = nao */
     SampNFn sampnP[2];
     int fused;                  /* 1 = desenhado por gx_span_fused (8 pixels por vez, tudo em registradores) */
@@ -182,8 +187,8 @@ typedef struct {
 #endif
     int covW, covR; /* fundo adiado: marcar os pixels escritos / desenhar so onde nada escreveu */
     int hdF;        /* trabalho com a textura nova ampliada: usa a versao com filtro (tF/sampnF) */
-    int far;        /* (teste test_far_point) triangulo longe da camera: textura sem filtro (tP/sampnP) */
-    FastTex tP[2];  /* (teste) a textura do triangulo longe, feita uma vez por trabalho (far_job) */
+    int far;        /* (far_texture_filter) triangulo longe da camera: textura sem filtro (tP/sampnP) */
+    FastTex tP[2];  /* (far_texture_filter) a textura do triangulo longe, feita uma vez por trabalho (far_job) */
     const uint8_t *own; /* dono de cada par de linhas (NULL = g_own); muda quando a principal pega linhas */
     /* medicao (opcao hidden_stats): grupos de 8 pixels que passaram pelo teste de z / que sobraram vivos, e a soma
      * por tipo de triangulo desta thread: [0] todos, [1] escondidos inteiros (nenhum grupo vivo), [2] sem linha desta
@@ -193,7 +198,7 @@ typedef struct {
     uint32_t mN[4], mGs[2], mLs;
 } FastCtx;
 
-/* (teste test_far_point) no comeco de cada trabalho: triangulo longe -> a textura sem filtro pronta no ctx (uma vez
+/* (far_texture_filter) no comeco de cada trabalho: triangulo longe -> a textura sem filtro pronta no ctx (uma vez
  * por trabalho, nao a cada trecho) */
 static inline void far_job(FastCtx *ctx, const FastProg *f, int flags) {
     int k;
@@ -2626,7 +2631,7 @@ static void fused_check(FastProg *f) {
                         f->fExact[k] = 1;
                     }
                     if (gx_tex_far > 0) {
-                        /* (teste) de longe: a copia crua pelo texel mais proximo do ponto que o filtro leria
+                        /* (far_texture_filter) de longe: a copia crua pelo texel mais proximo do ponto que o filtro leria
                          * (+ meio texel: o filtro do N64 poe o texel i em i, o mais proximo arredonda) */
                         f->sampnP[k] = g_sampn[0][f->t[k].modeS == 2][f->t[k].modeT == 2];
                     }
@@ -4241,7 +4246,7 @@ enum { JOB_TRI, JOB_RECT, JOB_FILL, JOB_BGEND };
 #define JOBF_COVW 2  /* marca na mascara os pixels que escreve */
 #define JOBF_HDF 4   /* textura nova ampliada (perto da camera): filtro leve (ver hd_close) */
 #define JOBF_LAZY 8  /* triangulo ainda nao montado: raw tem os vertices; quem desenhar primeiro monta (tri_ready) */
-#define JOBF_FAR 16  /* (teste test_far_point) longe da camera: textura sem filtro (ver hd_close) */
+#define JOBF_FAR 16  /* (far_texture_filter) longe da camera: textura sem filtro (ver hd_close) */
 
 /* opcao lazy_triangle_setup: a montagem dos triangulos (gradientes, arestas) sai da thread do desenho e vai para a
  * fila: quem desenha o triangulo primeiro monta (gfx_tri.c tri_setup). A thread do desenho so le os comandos e
@@ -4552,9 +4557,9 @@ static int bg_pre(const FastProg *f, int useZ, int ys, int ye) {
 static int hd_close(const GxPrim *p, FastProg *f, const TriEdges *g) {
     const float lim = gx_hd_perto > 0 ? 32.0f / (float)gx_hd_perto : 0.0f; /* em 1/32 de texel por pixel */
     const float limX = gx_filtro_exato_perto > 0 ? 32.0f / (float)gx_filtro_exato_perto : 0.0f; /* (filtro exato) */
-    /* (teste test_far_point = N) longe: mais de N/100 de texel por pixel nos 3 vertices (um texel em menos de 100/N
-     * pixels), em toda textura que tem a versao sem filtro */
-    const float limFar = 32.0f * (float)gx_tex_far / 100.0f;
+    /* (far_texture_filter: far_pct = N) longe: mais de N/100 de texel por pixel nos 3 vertices (um texel em menos de
+     * 100/N pixels), em toda textura que tem a versao sem filtro */
+    const float limFar = 32.0f * (float)far_pct() / 100.0f;
     int v, k, close = 0, far = gx_tex_far > 0 && (f->sampnP[0] != NULL || f->sampnP[1] != NULL);
     for (v = 0; v < 3 && !close; v++) {
         const float fx = g->px[v] - p->fx0, fy = g->py[v] - p->fy0;
