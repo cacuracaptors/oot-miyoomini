@@ -321,7 +321,7 @@ ES = {
     "close_filter_mode": ("Filtro de cerca (reinicia)",
                           "Suavizado de las texturas muy cerca de la cámara (ver la opción de arriba). Exacto (N64): el más suave, un poco más lento. Tabla 4x4: más rápido, algo cuadriculado. El juego se reinicia para cambiarlo."),
     "far_texture_filter": ("Suavizar texturas lejanas (reinicia)",
-                           "Las texturas lejos de la cámara son diminutas en la pantalla pequeña: suavizarlas casi no se nota, pero cuesta tiempo. No a media distancia: sin suavizado donde un píxel de la textura cubre menos de 3 píxeles de la pantalla (predeterminado; menos tirones). No a lo lejos: solo donde cubre menos de 2. Suavizar: en todo, como antes. El juego se reinicia para cambiarlo."),
+                           "Las texturas lejos de la cámara son diminutas en la pantalla pequeña: suavizarlas casi no se nota, pero cuesta tiempo. No a lo lejos: sin suavizado donde un píxel de la textura cubre menos de 2 píxeles de la pantalla (predeterminado). No a media distancia: donde cubre menos de 3 (menos tirones, imagen algo más áspera). Suavizar: en todo, como antes. El juego se reinicia para cambiarlo."),
     "sharp_text_boxes": ("Cuadros de texto nítidos",
                          "Activado: los cuadros de diálogo que el acelerador 2D no puede llevar se dibujan aparte a 640x480 (más nítidos, pero los núcleos tienen que sincronizarse dos veces por imagen: la resolución dinámica baja). Desactivado: se dibujan con la imagen 3D (predeterminado, más ligero)."),
     "opaque_text_boxes": ("Cuadros de texto opacos",

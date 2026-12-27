@@ -325,7 +325,7 @@ IT = {
     "close_filter_mode": ("Filtro da vicino (riavvia)",
                           "Ammorbidimento delle texture molto da vicino (vedere l'opzione sopra). Esatto (N64): il più morbido, un po' più lento. Tabella 4x4: più veloce, leggermente a quadretti. Il gioco si riavvia per cambiarlo."),
     "far_texture_filter": ("Ammorbidire le texture lontane (riavvia)",
-                           "Le texture lontane dalla telecamera sono minuscole sul piccolo schermo: ammorbidirle quasi non si vede, ma costa tempo. Non a media distanza: niente ammorbidimento dove un pixel di texture copre meno di 3 pixel dello schermo (predefinito; meno rallentamenti). Non lontano: solo dove ne copre meno di 2. Ammorbidire: ovunque, come prima. Il gioco si riavvia per cambiarlo."),
+                           "Le texture lontane dalla telecamera sono minuscole sul piccolo schermo: ammorbidirle quasi non si vede, ma costa tempo. Non lontano: niente ammorbidimento dove un pixel di texture copre meno di 2 pixel dello schermo (predefinito). Non a media distanza: dove ne copre meno di 3 (meno rallentamenti, immagine un po' più ruvida). Ammorbidire: ovunque, come prima. Il gioco si riavvia per cambiarlo."),
     "sharp_text_boxes": ("Riquadri di testo nitidi",
                          "Attivo: i riquadri dei dialoghi che il chip 2D non può disegnare restano sempre a piena risoluzione (più nitidi), ma il gioco è un po' più pesante e la nitidezza del 3D può scendere. Disattivo: con l'immagine 3D (predefinito)."),
     "opaque_text_boxes": ("Riquadri di testo opachi",
