@@ -122,6 +122,8 @@ typedef struct {
      * aparece ampliada (perto da camera); NULL = nenhuma. Ver hd_close. */
     FastTex tF[2];
     SampNFn sampnF[2];
+    uint8_t pfLate;             /* a tabela do filtro da textura 0 (mistura que desliza) ainda nao foi feita: hd_close faz
+                                 * no primeiro triangulo que precisar dela (nem longe, nem de perto) */
     uint8_t fExact[2];          /* tF/sampnF e o filtro exato da propria textura (opcao filtro_exato_perto), nao a nova */
     /* (opcao far_texture_filter) longe da camera: a textura crua (t, com +meio texel: far_job) lida pelo texel mais
      * proximo, sem filtro; NULL = nao */
@@ -2606,6 +2608,7 @@ static void fused_check(FastProg *f) {
     if (f->ac != 0 && f->ac != 1 && f->ac != 3) {
         ok = 0;
     }
+    f->pfLate = 0;
     for (k = 0; k < 2; k++) {
         f->sampn[k] = NULL;
         f->sampnF[k] = NULL;
@@ -2622,8 +2625,17 @@ static void fused_check(FastProg *f) {
                 ok = 0;
             } else {
                 f->sampn[k] = g_sampn[f->bilerp && !f->t[k].hdPoint ? 1 : 0][f->t[k].modeS == 2][f->t[k].modeT == 2];
-                if (gx_tex_prefilter && f->bilerp && !f->t[k].hdPoint && tex_prefilter(&f->t[k])) {
-                    f->sampn[k] = g_sampf[f->t[k].pfs >= 1 && f->t[k].pfs <= 3 ? f->t[k].pfs : 1][f->t[k].modeS == 2][f->t[k].modeT == 2];
+                /* a agua e outras misturas que deslizam sao refeitas a cada desenho, e a tabela do filtro delas tambem
+                 * (lago Hylia: 0,8 ms por desenho). Longe da camera a textura sai sem filtro e de perto com a tabela 4x4:
+                 * a tabela principal so e feita se algum triangulo precisar (pfLate, em hd_close) */
+                const int late = k == 0 && g_premixTile && gx_tex_far > 0 && f->t[k].tx != NULL &&
+                                 ((const GxTex *)f->t[k].tx)->pf == NULL;
+                if (gx_tex_prefilter && f->bilerp && !f->t[k].hdPoint && (late || tex_prefilter(&f->t[k]))) {
+                    if (late) {
+                        f->pfLate = 1; /* (ate la, sampn = o filtro exato) */
+                    } else {
+                        f->sampn[k] = g_sampf[f->t[k].pfs >= 1 && f->t[k].pfs <= 3 ? f->t[k].pfs : 1][f->t[k].modeS == 2][f->t[k].modeT == 2];
+                    }
                     if (gx_filtro_exato_perto > 0) {
                         /* de perto: o filtro exato da mesma textura (hd_close decide por triangulo) */
                         f->tF[k] = f->t[k];
@@ -4583,6 +4595,13 @@ static int hd_close(const GxPrim *p, FastProg *f, const TriEdges *g) {
     }
     if (!close && far) {
         return 2;
+    }
+    if (f->pfLate && !(close && f->sampnF[0] != NULL)) {
+        /* (os trabalhos ja na fila com este programa sao de longe ou de perto: nao leem sampn[0] nem a tabela) */
+        f->pfLate = 0;
+        if (tex_prefilter(&f->t[0])) {
+            f->sampn[0] = g_sampf[f->t[0].pfs >= 1 && f->t[0].pfs <= 3 ? f->t[0].pfs : 1][f->t[0].modeS == 2][f->t[0].modeT == 2];
+        }
     }
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
     if (close && gx_tex_prefilter) {
