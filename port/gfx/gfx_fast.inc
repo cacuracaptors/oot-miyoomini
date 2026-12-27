@@ -182,6 +182,8 @@ typedef struct {
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
     /* caminho fundido: entradas do combinador e constantes do blender (valem para rProg/rGen) */
     uint8x8_t R[V_N + 4];
+    int32_t shD[4];    /* luz: derivadas (p->dx) do triangulo de shO */
+    int16x8_t shO[4];  /* luz: (derivada * pixel do grupo) em 9.7, um vetor por canal (ver grp_tpl) */
     uint8x8_t fogc[4], blc[4];
     uint8x8_t kk[8][3]; /* entradas constantes dos kernels do combinador; kA = alfa (copia simples) */
     uint8x8_t kA, kAv[3];
@@ -3077,15 +3079,14 @@ static inline __attribute__((always_inline)) void grp_tpl(const SpanCtx *sc, int
     uint8x8_t sh[4], t0[4], t1[4];
     /* --- sombreamento (canal a canal, sem indice variavel: os 4 ficam em registradores) --- */
     if (f->fnsh) {
-        /* valor = (base + d*j + 0x8000) >> 16, saturado em 0..255 (vqshrun = deslocamento com saturacao) */
-        const uint32x4_t lanes = vld1q_u32((const uint32_t *)k_ident);
+        /* valor = (base + d*j + 0x8000) >> 16, saturado em 0..255. Lote 300: em 16 bits (9.7), 8 pixels por instrucao: a
+         * cor do 1o pixel do grupo sai exata e o que cada pixel soma (d * 0..7) vem pronto do triangulo (ctx->shO).
+         * Eram 9 instrucoes por canal, agora 3; o arredondamento em 1/128 muda no maximo 1 nivel de 255 */
+        const int16x4_t b0 = vqshrn_n_s32(vreinterpretq_s32_u32(vmlaq_n_u32(vaddq_u32(vld1q_u32(sc->base), vdupq_n_u32(0x8000u)),
+                                                                            vld1q_u32((const uint32_t *)ctx->shD), j0)), 9);
 #define SHADE_CH(ch)                                                                                      \
         if (f->needShade[ch]) {                                                                           \
-            const uint32_t d = (uint32_t)p->dx[ch];                                                       \
-            uint32x4_t v0 = vmlaq_n_u32(vdupq_n_u32(sc->base[ch] + d * j0 + 0x8000u), lanes, d);          \
-            uint32x4_t v1 = vaddq_u32(v0, vdupq_n_u32(d * 4u));                                           \
-            sh[ch] = vqmovn_u16(vcombine_u16(vqshrun_n_s32(vreinterpretq_s32_u32(v0), 16),                \
-                                             vqshrun_n_s32(vreinterpretq_s32_u32(v1), 16)));              \
+            sh[ch] = vqshrun_n_s16(vqaddq_s16(vdupq_lane_s16(b0, ch), ctx->shO[ch]), 7);                  \
             R[V_SHADE + ch] = sh[ch];                                                                     \
         }
         SHADE_CH(0)
@@ -3492,14 +3493,24 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
         ctx->rProg = f;
         ctx->rGen = f->gen;
     }
+    if (f->fnsh && ((ctx->shD[0] ^ p->dx[0]) | (ctx->shD[1] ^ p->dx[1]) | (ctx->shD[2] ^ p->dx[2]) | (ctx->shD[3] ^ p->dx[3]))) {
+        /* luz: so quando muda o triangulo (o contexto comeca zerado: derivadas 0, somas 0) */
+        const int32x4_t l0 = vld1q_s32(k_ident), l1 = vaddq_s32(l0, vdupq_n_s32(4));
+        #pragma GCC unroll 4
+        for (k = 0; k < 4; k++) {
+            const int32_t d = p->dx[k];
+            ctx->shD[k] = d;
+            ctx->shO[k] = vcombine_s16(vqrshrn_n_s32(vmulq_n_s32(l0, d), 9), vqrshrn_n_s32(vmulq_n_s32(l1, d), 9));
+        }
+    }
     sc.dth = vdup_n_u8(0);
     if (f->cdith) {
+        /* (a linha do padrao tem 4 valores: a palavra girada pelo x do inicio e repetida da os 8 do grupo) */
         extern const uint8_t gx_dith[3][4][4];
-        uint8_t t[8];
-        for (k = 0; k < 8; k++) {
-            t[k] = gx_dith[f->cdith][y & 3][(xs + k) & 3];
-        }
-        sc.dth = vld1_u8(t);
+        const unsigned r = 8u * ((unsigned)xs & 3u);
+        uint32_t w;
+        memcpy(&w, gx_dith[f->cdith][y & 3], 4);
+        sc.dth = vreinterpret_u8_u32(vdup_n_u32(r ? (w >> r) | (w << (32u - r)) : w));
     }
     sc.thr = vdup_n_u8(0);
     if (f->ac == 3) {
