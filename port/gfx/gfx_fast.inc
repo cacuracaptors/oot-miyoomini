@@ -356,9 +356,9 @@ static inline __attribute__((always_inline)) int32x4_t nax(int32x4_t i, const in
 }
 
 static inline __attribute__((always_inline)) int32x4_t nfloor(float32x4_t x) {
-    int32x4_t i = vcvtq_s32_f32(x);
-    uint32x4_t gt = vcgtq_f32(vcvtq_f32_s32(i), x);
-    return vaddq_s32(i, vreinterpretq_s32_u32(gt));
+    /* (lote 303) em ponto fixo com 8 bits de fracao, e o deslocamento arredonda para baixo tambem os negativos; o
+     * mesmo que converter, voltar e comparar, menos entre -1/256 e 0 (vale para |x| < 2^23: aqui sao 1/32 de texel) */
+    return vshrq_n_s32(vcvtq_n_s32_f32(x, 8), 8);
 }
 
 static inline __attribute__((always_inline)) void samp_neon(const FastTex *u, const float *restrict S,
@@ -2839,6 +2839,7 @@ typedef struct {
     int zw, qOne;
     uint8x8_t thr;
     uint8x8_t dth;       /* pontilhado da cor: o que soma em cada um dos 8 pixels do grupo (0 = nenhum) */
+    int zE;              /* expoente do z (0..7) igual no trecho inteiro, ou -1 (ver zph_tpl) */
     uint8_t *covW;       /* linha da mascara de cobertura a marcar (fundo adiado) */
     const uint8_t *covR; /* linha da mascara: desenha so onde ainda nao ha nada */
 } SpanCtx;
@@ -2857,6 +2858,9 @@ static inline __attribute__((always_inline)) int zph_tpl(const SpanCtx *sc, int 
     const uint8_t *zrow = sc->zrow;
     /* z (ponto fixo, + 128 para o arredondamento) do 1o pixel do bloco */
     uint32x4_t vb = vaddq_u32(vdupq_n_u32(sc->base[GXP_Z] + dz * (uint32_t)(xc - sc->xs) + 128u), vdz);
+    const int zE = sc->zE;
+    const int32x4_t zSh = vdupq_n_s32((zE < 6 ? zE : 6) - 12);
+    const uint16x8_t zEx = vdupq_n_u16((uint16_t)(zE << 13)), zMa = vdupq_n_u16(0x1FFC);
     int g, nl = 0;
     for (g = 0; g < ng; g++, vb = vaddq_u32(vb, dz8)) {
         const int xb = xc + 8 * g;
@@ -2887,17 +2891,26 @@ static inline __attribute__((always_inline)) int zph_tpl(const SpanCtx *sc, int 
              * (zh << (es - 2)) | (zl << (es - 4)) e cortada nos bits 12..2; o expoente vai nos bits 15..13 */
             (void)e0; (void)e1; (void)zz0; (void)zz1; (void)six; (void)seven; (void)m7ff;
             {
-                /* (lote 301: zh direto do ponto fixo com saturacao em 0..65535, sem prender em 32 bits antes; zl so e
-                 * diferente do valor preso quando o z passa do maximo, onde zh ja e o maior de todos) */
-                const uint16x8_t zh = vcombine_u16(vqshrun_n_s32(vz0, 10), vqshrun_n_s32(vz1, 10));
-                const uint16x8_t zl = vandq_u16(vreinterpretq_u16_s16(vcombine_s16(vshrn_n_s32(vz0, 8), vshrn_n_s32(vz1, 8))),
-                                                vdupq_n_u16(3));
-                const uint16x8_t ez = vminq_u16(vclzq_u16(vmvnq_u16(zh)), vdupq_n_u16(7));
-                const int16x8_t es = vreinterpretq_s16_u16(vminq_u16(ez, vdupq_n_u16(6)));
-                const uint16x8_t m2 = vandq_u16(vorrq_u16(vshlq_u16(zh, vsubq_s16(es, vdupq_n_s16(2))),
-                                                          vshlq_u16(zl, vsubq_s16(es, vdupq_n_s16(4)))),
-                                                vdupq_n_u16(0x1FFC));
-                const uint16x8_t znew = vsliq_n_u16(m2, ez, 13);
+                uint16x8_t znew;
+                if (zE >= 0) {
+                    /* lote 303: o z anda em linha reta no trecho; com o mesmo expoente nas 2 pontas, ele e o mesmo em todos
+                     * os pixels, e o formato da memoria e um deslocamento so (ponto fixo de 8 bits + 6 - expoente - 2) */
+                    znew = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(vshlq_s32(vz0, zSh))),
+                                        vmovn_u32(vreinterpretq_u32_s32(vshlq_s32(vz1, zSh))));
+                    znew = vorrq_u16(vandq_u16(znew, zMa), zEx);
+                } else {
+                    /* (lote 301: zh direto do ponto fixo com saturacao em 0..65535, sem prender em 32 bits antes; zl so e
+                     * diferente do valor preso quando o z passa do maximo, onde zh ja e o maior de todos) */
+                    const uint16x8_t zh = vcombine_u16(vqshrun_n_s32(vz0, 10), vqshrun_n_s32(vz1, 10));
+                    const uint16x8_t zl = vandq_u16(vreinterpretq_u16_s16(vcombine_s16(vshrn_n_s32(vz0, 8), vshrn_n_s32(vz1, 8))),
+                                                    vdupq_n_u16(3));
+                    const uint16x8_t ez = vminq_u16(vclzq_u16(vmvnq_u16(zh)), vdupq_n_u16(7));
+                    const int16x8_t es = vreinterpretq_s16_u16(vminq_u16(ez, vdupq_n_u16(6)));
+                    const uint16x8_t m2 = vandq_u16(vorrq_u16(vshlq_u16(zh, vsubq_s16(es, vdupq_n_s16(2))),
+                                                              vshlq_u16(zl, vsubq_s16(es, vdupq_n_s16(4)))),
+                                                    vdupq_n_u16(0x1FFC));
+                    znew = vsliq_n_u16(m2, ez, 13);
+                }
                 zn[g] = znew;
                 if (ZCMP && !ZDEC) {
                     /* zz <= mem >> 2  <=>  zz << 2 <= mem (os 2 bits de baixo de zz << 2 sao 0): em 16 bits */
@@ -3463,6 +3476,17 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
     sc.crow = f->cimg + (size_t)y * (size_t)f->cwidth * 2u;
     sc.zrow = f->zimg ? f->zimg + (size_t)y * (size_t)f->cwidth * 2u : NULL;
     sc.zw = zsel != 0 && f->zupd;
+    sc.zE = -1;
+    if (zsel != 0) {
+        /* z (com o arredondamento) no 1o e no ultimo pixel do trecho; expoente = quantos 1 no topo dos 18 bits (ate 7) */
+        const int64_t za = (int64_t)(int32_t)sc.base[GXP_Z] + 128, zb = za + (int64_t)p->dx[GXP_Z] * (xe - xs);
+        if ((uint64_t)za < 0x4000000u && (uint64_t)zb < 0x4000000u) {
+            const int ea = __builtin_clz(~((uint32_t)za << 6)), eb = __builtin_clz(~((uint32_t)zb << 6));
+            if ((ea < 7 ? ea : 7) == (eb < 7 ? eb : 7)) {
+                sc.zE = ea < 7 ? ea : 7;
+            }
+        }
+    }
     sc.covW = ctx->covW && y < COV_H ? g_cov[y] : NULL;
     sc.covR = ctx->covR && y < COV_H ? g_cov[y] : NULL;
     /* constantes do combinador e do blender: so quando o programa muda (trechos seguidos costumam ser
