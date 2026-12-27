@@ -43,7 +43,6 @@ int gx_filtro_exato_perto = 6;
  * acima de 33,4 ms, lote 298); 2 = menos de 3 pixels (largura 551, 12 desenhos lentos, e da para notar); 0 = filtro em
  * tudo (como antes) */
 int gx_tex_far = 1;
-int gx_full_store = 0; /* (teste test_full_store) */
 static int far_pct(void) { return gx_tex_far == 1 ? 50 : gx_tex_far == 2 ? 33 : 0; } /* (texel por pixel, em %) */
 int gx_filtro_perto_fino = 0; /* opcao filtro_perto_fino: 1 = de perto a tabela 4x4 (rapida); 0 = o filtro exato (mais lento) */
 /* 1 = usa o caminho fundido (gx_span_fused) quando o estado permite */
@@ -2840,7 +2839,6 @@ typedef struct {
     int zw, qOne;
     uint8x8_t thr;
     uint8x8_t dth;       /* pontilhado da cor: o que soma em cada um dos 8 pixels do grupo (0 = nenhum) */
-    int full;            /* (teste test_full_store) grupo inteiro visivel: grava sem ler */
     uint8_t *covW;       /* linha da mascara de cobertura a marcar (fundo adiado) */
     const uint8_t *covR; /* linha da mascara: desenha so onde ainda nao ha nada */
 } SpanCtx;
@@ -3331,8 +3329,9 @@ static inline __attribute__((always_inline)) void grp_tpl(const SpanCtx *sc, int
         c = vsriq_n_u16(vshll_n_u8(out[0], 8), vshll_n_u8(out[1], 8), 5);
         c = vsriq_n_u16(c, vshll_n_u8(out[2], 8), 10);
         c = vorrq_u16(c, vdupq_n_u16(1));
-        if (sc->full && vget_lane_s64(vreinterpret_s64_u8(mask), 0) == -1) {
-            /* os 8 pixels do grupo aparecem (o comum no meio de um triangulo): grava direto, sem ler o que havia */
+        if (vget_lane_s64(vreinterpret_s64_u8(mask), 0) == -1) {
+            /* os 8 pixels do grupo aparecem (o comum no meio de um triangulo): grava direto, sem ler o que havia (lote 302:
+             * Kakariko 576 -> 585 e lago Hylia 524 -> 528 de largura media) */
             vst1q_u8(cp, crev(vreinterpretq_u8_u16(c), f->cle));
             if (zp != NULL) {
                 vst1q_u8(zp, vrev16q_u8(vreinterpretq_u8_u16(znew)));
@@ -3464,7 +3463,6 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
     sc.crow = f->cimg + (size_t)y * (size_t)f->cwidth * 2u;
     sc.zrow = f->zimg ? f->zimg + (size_t)y * (size_t)f->cwidth * 2u : NULL;
     sc.zw = zsel != 0 && f->zupd;
-    sc.full = gx_full_store;
     sc.covW = ctx->covW && y < COV_H ? g_cov[y] : NULL;
     sc.covR = ctx->covR && y < COV_H ? g_cov[y] : NULL;
     /* constantes do combinador e do blender: so quando o programa muda (trechos seguidos costumam ser
