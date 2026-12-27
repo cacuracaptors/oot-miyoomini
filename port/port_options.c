@@ -591,7 +591,7 @@ static const struct {
     { "Graphics", "exact_filter_close", "filtro_exato_perto", &gx_filtro_exato_perto,
       "with the pre-computed filter: N = triangles where one texel covers N pixels or more (close to the camera, where it would look blocky) use a finer filter (see close_filter_mode); 0 = never" },
     { "Graphics", "far_texture_filter", "", &gx_tex_far,
-      "textures far from the camera (tiny on the small screen) without smoothing, which is almost invisible there but costs time: 1 = where one texel covers less than 2 screen pixels (default); 2 = less than 3 pixels (fewer slowdowns, slightly rougher picture); 0 = smoothing everywhere, like before. Restart to change" },
+      "textures far from the camera (tiny on the small screen) without smoothing, which is almost invisible there but costs time: 1 = where one texel covers less than 2 screen pixels (default); 2 = less than 3 pixels (slightly higher resolution, slightly rougher picture); 0 = smoothing everywhere, like before. Restart to change" },
     { "Graphics", "close_filter_mode", "filtro_perto_fino", &gx_filtro_perto_fino,
       "filter for close-up triangles (exact_filter_close): 0 = exact N64 filter (smooth, a bit slower); 1 = 4x4 table (faster, slightly blocky)" },
     { "Graphics", "dither", "pontilhado", &gx_pontilhado,

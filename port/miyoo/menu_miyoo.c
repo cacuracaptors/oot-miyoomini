@@ -1926,9 +1926,9 @@ void miyoo_menu_render(uint32_t* page) {
             big(x0 + 24, y0 + 20, buf, TH(accent));
             if (needRom && !hasRom) {
                 snprintf(para, sizeof para, "%s",
-                         tr("This version needs the ROM again (it rebuilds the game data). Copy the ROM (USA 1.1) to the "
+                         tr("This version needs the ROM again (it rebuilds the game data). Copy the ROM (USA 1.1 / 1.2) to the "
                             "game folder, then choose Check for updates again.",
-                            "Esta versão precisa da ROM de novo (ela refaz os dados do jogo). Copie a ROM (USA 1.1) para a "
+                            "Esta versão precisa da ROM de novo (ela refaz os dados do jogo). Copie a ROM (USA 1.1 / 1.2) para a "
                             "pasta do jogo e escolha Procurar atualizações de novo."));
                 y = y0 + 62;
             } else {

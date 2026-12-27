@@ -39,8 +39,9 @@ int gx_hd_perto = 1;
 int gx_filtro_exato_perto = 6;
 /* opcao far_texture_filter (lotes 292-295): de longe a textura sai sem filtro (o texel mais proximo da copia crua): na
  * tela pequena um texel que cobre menos de 2 pixels nao mostra quadriculado, e o filtro custa. 1 = sem filtro quando um
- * texel cobre menos de 2 pixels (padrao: nao se ve diferenca; Kakariko 542 -> 548 de largura media); 2 = menos de 3
- * pixels (mais ganho: 25 -> 18 desenhos acima de 33,4 ms, mas da para notar); 0 = filtro em tudo (como antes) */
+ * texel cobre menos de 2 pixels (padrao: nao se ve diferenca; Kakariko 542 -> 548 de largura media e 12 -> 9 desenhos
+ * acima de 33,4 ms, lote 298); 2 = menos de 3 pixels (largura 551, 12 desenhos lentos, e da para notar); 0 = filtro em
+ * tudo (como antes) */
 int gx_tex_far = 1;
 static int far_pct(void) { return gx_tex_far == 1 ? 50 : gx_tex_far == 2 ? 33 : 0; } /* (texel por pixel, em %) */
 int gx_filtro_perto_fino = 0; /* opcao filtro_perto_fino: 1 = de perto a tabela 4x4 (rapida); 0 = o filtro exato (mais lento) */
