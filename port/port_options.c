@@ -192,7 +192,7 @@ extern int gx_tex_prefilter;    /* port/gfx/gfx_fast.inc: filtro de textura pre-
 extern int gx_sort_opaque, gx_sort_chunk, gx_ge_on;      /* port/gfx/gfx_fast.inc: opacos do mais perto para o mais longe */
 extern int port_opt_hd_logo;    /* port/gfx/gfx_hd.c: logo da abertura com as texturas novas (texturas_hd.pak) */
 extern int gx_hd_filtro;        /* port/gfx/gfx_fast.inc: filtro nas texturas novas */
-extern int gx_menu_320, gx_logo_opaca, gx_logo_320, gx_hr_reducao_sempre, gx_hr_direto, gx_hr_zpontos, gx_ge_alfa, gx_hr_le, gx_hr_ctl2, port_texgen_old, gx_pontilhado, gx_arquivos_320, gx_filtro_exato_perto, gx_filtro_perto_fino, gx_tex_far, gx_ge_pequenas, gx_ge_mudando, gx_bg_ge, gx_tri_lazy; /* port/gfx/gfx_hires.c, gfx_rdp.c */
+extern int gx_menu_320, gx_logo_opaca, gx_logo_320, gx_hr_reducao_sempre, gx_hr_direto, gx_hr_zpontos, gx_ge_alfa, gx_hr_le, gx_hr_ctl2, port_texgen_old, gx_pontilhado, gx_arquivos_320, gx_filtro_exato_perto, gx_filtro_perto_fino, gx_tex_far, gx_full_store, gx_ge_pequenas, gx_ge_mudando, gx_bg_ge, gx_tri_lazy; /* port/gfx/gfx_hires.c, gfx_rdp.c */
 extern int gx_menu_opaco;
 extern int gx_brilho;             /* port/gfx/gfx_rdp.c: brilho (gamma) */        /* port/gfx/gfx_rdp.c: menu de pausa sem transparencia */
 extern int gx_ge_texto, gx_texto_320_opt;          /* port/gfx/gfx_ge.c: caixa de texto pelo acelerador */
@@ -590,6 +590,7 @@ static const struct {
       "pre-computed texture filter: 1 = light (blending between texels in steps of 1/2 instead of 1/32; see exact_filter_close for close-ups), 2 = 4x4 (steps of 1/4; 4x more memory), 0 = exact (slower)" },
     { "Graphics", "exact_filter_close", "filtro_exato_perto", &gx_filtro_exato_perto,
       "with the pre-computed filter: N = triangles where one texel covers N pixels or more (close to the camera, where it would look blocky) use a finer filter (see close_filter_mode); 0 = never" },
+    { "Graphics", "test_full_store", "", &gx_full_store, "(temporary test) 1 = groups of 8 visible pixels are written without reading the screen first" },
     { "Graphics", "far_texture_filter", "", &gx_tex_far,
       "textures far from the camera (tiny on the small screen) without smoothing, which is almost invisible there but costs time: 1 = where one texel covers less than 2 screen pixels (default); 2 = less than 3 pixels (slightly higher resolution, slightly rougher picture); 0 = smoothing everywhere, like before. Restart to change" },
     { "Graphics", "close_filter_mode", "filtro_perto_fino", &gx_filtro_perto_fino,
@@ -1042,6 +1043,7 @@ static const struct {
     { "texture_filter", 1 },
     { "exact_filter_close", 6 },
     { "far_texture_filter", 1 },
+    { "test_full_store", 0 },
     { "close_filter_mode", 0 },
     { "dither", 1 },
     { "pause_menu_320", 1 },

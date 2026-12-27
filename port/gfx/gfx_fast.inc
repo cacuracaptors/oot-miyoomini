@@ -43,6 +43,7 @@ int gx_filtro_exato_perto = 6;
  * acima de 33,4 ms, lote 298); 2 = menos de 3 pixels (largura 551, 12 desenhos lentos, e da para notar); 0 = filtro em
  * tudo (como antes) */
 int gx_tex_far = 1;
+int gx_full_store = 0; /* (teste test_full_store) */
 static int far_pct(void) { return gx_tex_far == 1 ? 50 : gx_tex_far == 2 ? 33 : 0; } /* (texel por pixel, em %) */
 int gx_filtro_perto_fino = 0; /* opcao filtro_perto_fino: 1 = de perto a tabela 4x4 (rapida); 0 = o filtro exato (mais lento) */
 /* 1 = usa o caminho fundido (gx_span_fused) quando o estado permite */
@@ -2839,6 +2840,7 @@ typedef struct {
     int zw, qOne;
     uint8x8_t thr;
     uint8x8_t dth;       /* pontilhado da cor: o que soma em cada um dos 8 pixels do grupo (0 = nenhum) */
+    int full;            /* (teste test_full_store) grupo inteiro visivel: grava sem ler */
     uint8_t *covW;       /* linha da mascara de cobertura a marcar (fundo adiado) */
     const uint8_t *covR; /* linha da mascara: desenha so onde ainda nao ha nada */
 } SpanCtx;
@@ -2880,16 +2882,18 @@ static inline __attribute__((always_inline)) int zph_tpl(const SpanCtx *sc, int 
                 zp = zbuf;
             }
             zraw = vreinterpretq_u16_u8(vrev16q_u8(vld1q_u8(zp)));
-            zv0 = vreinterpretq_u32_s32(vminq_s32(vmaxq_s32(vshrq_n_s32(vreinterpretq_s32_u32(vb), 8), zero), zmax));
-            zv1 = vreinterpretq_u32_s32(vminq_s32(vmaxq_s32(vshrq_n_s32(vreinterpretq_s32_u32(vaddq_u32(vb, dz4)), 8), zero), zmax));
+            const int32x4_t vz0 = vreinterpretq_s32_u32(vb), vz1 = vreinterpretq_s32_u32(vaddq_u32(vb, dz4));
             /* comprime para 14 bits (3 de expoente, 11 de mantissa), como gx_zcomp, ja << 2 (como fica na
              * memoria), em 16 bits (8 pixels por instrucao): zh = z >> 2 (16 bits), zl = z & 3.
              * e = 1s no topo dos 18 bits (ate 7); mantissa << 2 = (z >> (6 - min(e, 6))) << 2, montada como
              * (zh << (es - 2)) | (zl << (es - 4)) e cortada nos bits 12..2; o expoente vai nos bits 15..13 */
             (void)e0; (void)e1; (void)zz0; (void)zz1; (void)six; (void)seven; (void)m7ff;
             {
-                const uint16x8_t zh = vcombine_u16(vshrn_n_u32(zv0, 2), vshrn_n_u32(zv1, 2));
-                const uint16x8_t zl = vandq_u16(vcombine_u16(vmovn_u32(zv0), vmovn_u32(zv1)), vdupq_n_u16(3));
+                /* (lote 301: zh direto do ponto fixo com saturacao em 0..65535, sem prender em 32 bits antes; zl so e
+                 * diferente do valor preso quando o z passa do maximo, onde zh ja e o maior de todos) */
+                const uint16x8_t zh = vcombine_u16(vqshrun_n_s32(vz0, 10), vqshrun_n_s32(vz1, 10));
+                const uint16x8_t zl = vandq_u16(vreinterpretq_u16_s16(vcombine_s16(vshrn_n_s32(vz0, 8), vshrn_n_s32(vz1, 8))),
+                                                vdupq_n_u16(3));
                 const uint16x8_t ez = vminq_u16(vclzq_u16(vmvnq_u16(zh)), vdupq_n_u16(7));
                 const int16x8_t es = vreinterpretq_s16_u16(vminq_u16(ez, vdupq_n_u16(6)));
                 const uint16x8_t m2 = vandq_u16(vorrq_u16(vshlq_u16(zh, vsubq_s16(es, vdupq_n_s16(2))),
@@ -2903,6 +2907,8 @@ static inline __attribute__((always_inline)) int zph_tpl(const SpanCtx *sc, int 
                 }
             }
             if (ZCMP && ZDEC) {
+                zv0 = vreinterpretq_u32_s32(vminq_s32(vmaxq_s32(vshrq_n_s32(vz0, 8), zero), zmax));
+                zv1 = vreinterpretq_u32_s32(vminq_s32(vmaxq_s32(vshrq_n_s32(vz1, 8), zero), zmax));
                 uint32x4_t zm0 = vshrq_n_u32(vmovl_u16(vget_low_u16(zraw)), 2), zm1 = vshrq_n_u32(vmovl_u16(vget_high_u16(zraw)), 2);
                 {
                     uint32x4_t em0 = vandq_u32(vshrq_n_u32(zm0, 11), seven), em1 = vandq_u32(vshrq_n_u32(zm1, 11), seven);
@@ -3323,10 +3329,18 @@ static inline __attribute__((always_inline)) void grp_tpl(const SpanCtx *sc, int
         out[1] = vqadd_u8(out[1], sc->dth);
         out[2] = vqadd_u8(out[2], sc->dth);
         c = vsriq_n_u16(vshll_n_u8(out[0], 8), vshll_n_u8(out[1], 8), 5);
-        const uint16x8_t m16 = vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(mask)));
-        uint8x16_t res;
         c = vsriq_n_u16(c, vshll_n_u8(out[2], 8), 10);
         c = vorrq_u16(c, vdupq_n_u16(1));
+        if (sc->full && vget_lane_s64(vreinterpret_s64_u8(mask), 0) == -1) {
+            /* os 8 pixels do grupo aparecem (o comum no meio de um triangulo): grava direto, sem ler o que havia */
+            vst1q_u8(cp, crev(vreinterpretq_u8_u16(c), f->cle));
+            if (zp != NULL) {
+                vst1q_u8(zp, vrev16q_u8(vreinterpretq_u8_u16(znew)));
+            }
+            return;
+        }
+        const uint16x8_t m16 = vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(mask)));
+        uint8x16_t res;
         res = vbslq_u8(vreinterpretq_u8_u16(m16), crev(vreinterpretq_u8_u16(c), f->cle), vld1q_u8(cin));
         if (cin == cp) {
             vst1q_u8(cp, res);
@@ -3450,6 +3464,7 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
     sc.crow = f->cimg + (size_t)y * (size_t)f->cwidth * 2u;
     sc.zrow = f->zimg ? f->zimg + (size_t)y * (size_t)f->cwidth * 2u : NULL;
     sc.zw = zsel != 0 && f->zupd;
+    sc.full = gx_full_store;
     sc.covW = ctx->covW && y < COV_H ? g_cov[y] : NULL;
     sc.covR = ctx->covR && y < COV_H ? g_cov[y] : NULL;
     /* constantes do combinador e do blender: so quando o programa muda (trechos seguidos costumam ser
