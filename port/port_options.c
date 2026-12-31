@@ -221,6 +221,7 @@ int port_opt_screen_saturation = -1;
 extern int port_opt_perf_trace; /* port/perf_trace.c */            /* port/gfx/gfx_hook.c: registro quadro a quadro no log */
 extern int gx_hr_max_opt, gx_hr_alvo, gx_hr_texto, gx_retro, gx_retro_forca, gx_retro_tv; /* port/gfx/gfx_hires.c: resolucao maior (dinamica) */
 int port_opt_nucleos_fixos = 1;  /* desenho no nucleo 0, auxiliar do desenho no 1 */
+extern int port_opt_clock_auto, port_opt_clock_min; /* clock_auto.c */
 int port_opt_clock = 1600;          /* MHz da CPU ao abrir o jogo (0 = o que o sistema deixar, 1200) */
 int port_opt_clock_guard = 1; /* 1 = se o clock da CPU cair sozinho durante o jogo, pede de novo (a cada 10 s) */
 extern int gx_agua_meia, gx_mistura_meia, gx_amp_meia, gx_transp_meia, gx_ceu_meia, gx_recorte_meia; /* gfx_fast.inc: texturas em meia resolucao (lote 247) */
@@ -257,6 +258,10 @@ static const struct {
       "1 = in heavy scenes the frame rate drops in steps (30, 26, 25, 24... down to 20 fps) instead of going straight to 20; 0 = only 30 or 20" },
     { "General", "cpu_clock", "clock", &port_opt_clock,
       "CPU MHz set when the game starts (e.g. 1500 = overclock; runs hotter and uses more battery); 0 = system default (1200). Default: 1800 on the Miyoo Mini Plus, 1600 on the other devices (Mini, Mini v4, Mini Flip)" },
+    { "General", "auto_clock", "", &port_opt_clock_auto,
+      "1 = automatic CPU clock: cpu_clock is the highest it may use; when the picture is at full resolution with time to spare it goes down in steps of 100 MHz (cooler, less battery), and it goes back up before the picture loses resolution. 0 = always cpu_clock" },
+    { "Performance", "auto_clock_min", "", &port_opt_clock_min,
+      "with auto_clock: the lowest CPU clock, in MHz (1200 = the system's own)" },
     { "Performance", "clock_guard", "", &port_opt_clock_guard,
       "1 = if the CPU clock falls back by itself during the game (something in the system resets it), it is set again (checked every 10 s); 0 = off" },
     { "General", "menu_theme", "", &port_opt_menu_theme,
@@ -874,6 +879,8 @@ static const struct {
     { "frame_interpolation", 1 },
     { "frame_rate_steps", 1 },
     { "cpu_clock", 1800 },
+    { "auto_clock", 1 },
+    { "auto_clock_min", 1200 },
     { "clock_guard", 1 },
     { "menu_theme", 1 },
     { "dpad_smooth_turn", 70 },

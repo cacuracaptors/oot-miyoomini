@@ -435,8 +435,16 @@ static void* stats_thread(void* arg) {
             /* guarda do clock (opcao clock_guard): o cpuclock do OnionOS programa o PLL da CPU direto; se algo do
              * sistema mexer no cpufreq depois, o PLL volta para 1200. Le o PLL e, se caiu, pede o clock de novo */
             extern int port_opt_clock, port_opt_clock_guard;
+            extern int port_clk_want(void);
+            extern void port_clk_redo(void);
             int pll = pll_mhz();
-            if (port_opt_clock_guard && pll > 0 && port_opt_clock >= 400 && port_opt_clock <= 1800 &&
+            const int want = port_clk_want(); /* (clock automatico, clock_auto.c) */
+            if (want > 0) {
+                if (port_opt_clock_guard && pll > 0 && (pll < want - 60 || pll > want + 60)) {
+                    fprintf(stderr, "[clock] estava em %d MHz e o automatico queria %d: pondo de novo\n", pll, want);
+                    port_clk_redo();
+                }
+            } else if (port_opt_clock_guard && pll > 0 && port_opt_clock >= 400 && port_opt_clock <= 1800 &&
                 pll < port_opt_clock - 60) {
                 char cmd[96];
                 int rc;

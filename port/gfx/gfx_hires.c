@@ -901,8 +901,14 @@ int gx_hr_pass_w(void) {
     return g_passW;
 }
 
+extern double port_clk_draw(double ms, double ema, int spike, int topo, double alvo) __attribute__((weak)); /* clock_auto.c */
+
 void gx_hr_pass_end(double ms) {
+    extern uint64_t gx_helper_ns; /* gfx_fast.inc: tempo da auxiliar pintando */
+    static uint64_t help0;
+    const double pinta = (double)(gx_helper_ns - help0) / 1e6; /* (ms pintando neste desenho) */
     int i, lvMax = 0;
+    help0 = gx_helper_ns;
     if (g_tOn) {
         gx_hr_text(0, 0, 0, 0, 0); /* (o jogo nao marcou o fim) */
     }
@@ -951,7 +957,16 @@ void gx_hr_pass_end(double ms) {
         }
     }
     if (gx_hr_max <= FB_W || (gx_hr_pan560 && gx_retro)) {
-        return; /* (sem resolucao dinamica) */
+        /* (sem resolucao dinamica: so o clock automatico) */
+        static double ema, last;
+        if (&port_clk_draw != NULL && (ms <= gx_hr_alvo * 2.2 || pinta > ms * 0.6)) {
+            double k;
+            ema = ema == 0.0 ? ms : ema * 0.7 + ms * 0.3;
+            k = port_clk_draw(ms, ema, ms > gx_hr_alvo * 1.3 && last > gx_hr_alvo * 1.3, 1, gx_hr_alvo);
+            last = ms * k;
+            ema *= k;
+        }
+        return;
     }
     {
         extern int port_res_hold __attribute__((weak)); /* input_miyoo.c: print de tela do OnionOS em andamento */
@@ -970,10 +985,19 @@ void gx_hr_pass_end(double ms) {
         static double cpx, lastMs;
         const double F = gx_hr_fixo_ms;
         const double px = (double)k_lvW[g_lv] * k_lvW[g_lv] * 0.75;
+        static int nBig;
         double c, best;
         int lv, spike2;
         if (ms > gx_hr_alvo * 2.2) {
-            return;
+            /* muito acima do alvo costuma ser carregamento, nao cena pesada. Mas 2 seguidos com o tempo gasto pintando sao cena
+             * pesada (lote 309): o fogo das bruxas, na abertura, passava 3 s com desenhos de 85 a 97 ms em 640, sem a
+             * resolucao se mexer */
+            nBig = pinta > ms * 0.6 ? nBig + 1 : 0;
+            if (nBig < 2) {
+                return;
+            }
+        } else {
+            nBig = 0;
         }
         c = (ms - F) / px;
         if (c < 0.0) {
@@ -983,9 +1007,30 @@ void gx_hr_pass_end(double ms) {
         if (g_hold > 0) {
             g_hold--;
         }
-        spike2 = ms > gx_hr_alvo * 1.3 && lastMs > gx_hr_alvo * 1.3;
+        spike2 = nBig >= 2 || (ms > gx_hr_alvo * 1.3 && lastMs > gx_hr_alvo * 1.3);
+        if (nBig >= 2) {
+            cpx = c; /* (o anterior foi ignorado) */
+        }
         lastMs = ms;
         g_ema = F + cpx * px;
+        if (&port_clk_draw != NULL) {
+            /* clock automatico: sobe antes de a resolucao descer; desce so com a imagem na maxima */
+            const double k = port_clk_draw(ms, g_ema, spike2, g_lv <= lvMax, gx_hr_alvo);
+            if (k != 1.0) {
+                cpx = g_ema * k > F ? (g_ema * k - F) / px : 0.0;
+                lastMs *= k;
+                g_ema *= k;
+                ms *= k;
+                g_up = 0;
+                if (g_ema <= gx_hr_alvo) {
+                    if (g_hold < 4) {
+                        g_hold = 4;
+                    }
+                    return;
+                }
+                g_hold = 0; /* (nem no clock novo cabe: a resolucao desce ja) */
+            }
+        }
         if ((g_ema > gx_hr_alvo || spike2) && g_lv < HR_LV - 1 && g_hold == 0) {
             const double cb = spike2 && ms > g_ema ? ((ms + lastMs) * 0.5 - F) / px : cpx;
             lv = g_lv;
@@ -1091,6 +1136,10 @@ int gx_hr_image(const void *fbRaw, const uint16_t **img, int *w, int *h) {
 void gx_hr_print_stats(void) {
     int i;
     unsigned tot = 0;
+    extern void port_clk_print(void) __attribute__((weak));
+    if (&port_clk_print != NULL) {
+        port_clk_print();
+    }
     if (gx_hr_max <= FB_W) {
         return;
     }
