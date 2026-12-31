@@ -53,6 +53,7 @@ int gx_spanspec = 1;
  * neblina, e 0 nos dois pontas e varia em linha reta) vai pelo blender sem neblina: (neblina * 0 + cor * 255) / 255 e
  * exatamente a cor, entao a imagem e a mesma, sem as contas da mistura. A maior parte do que esta perto da camera. */
 int gx_fog_skip = 1;
+int gx_tri_whole = 1; /* lote 305: desenha o triangulo inteiro numa chamada (opcao whole_triangle; replay --sem-inteiro) */
 /* 1 = mistura do combinador com multiplicador constante 255 vira so o 1o termo (ver fast_build; no maximo 1/255) */
 int gx_cc_aprox = 1;
 /* 1 = multiplicador constante 0 do combinador vira o termo d (exato; ver fast_build) */
@@ -3379,7 +3380,7 @@ static inline __attribute__((always_inline)) void grp_tpl(const SpanCtx *sc, int
 #define GRP_LOOP(FB_, MEM_, COV_)                                                                                \
     for (li = 0; li < nl; li++) {                                                                                \
         const int g = live[li];                                                                                  \
-        grp_tpl(&sc, xc + 8 * g, li, mk[g], zn[g], useT0 ? txb[0] : NULL, useT1 ? txb[1] : NULL, FB_, MEM_, COV_);\
+        grp_tpl(sc, xc + 8 * g, li, mk[g], zn[g], useT0 ? txb[0] : NULL, useT1 ? txb[1] : NULL, FB_, MEM_, COV_);\
     }
 
 /* Textura ampliada (cada texel cobre 2 pixels ou mais na horizontal), com filtro: amostra so os pixels pares
@@ -3453,46 +3454,18 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     return 1;
 }
 
-static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p, const FastProg *f, FastCtx *ctx, int y,
-                                                                 int xs, int xe, const int GS, const int NCH) {
+/* o que vale para o triangulo (ou retangulo) inteiro; devolve o tipo de teste de profundidade */
+static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const GxPrim *p, const FastProg *f, FastCtx *ctx) {
     uint8x8_t *const R = ctx->R;
-    const int useT0 = f->useT[0], useT1 = f->useT[1];
     const int zsel = !(p->useZ && f->zimg != NULL) ? 0 : !f->zcmp ? 1 : !f->zdec ? 2 : 3;
-    SpanCtx sc;
-    int k, xc;
-
-    sc.p = p;
-    sc.f = f;
-    sc.ctx = ctx;
-    sc.xs = xs;
-    sc.xe = xe;
-    sc.y = y;
-    #pragma GCC unroll 4
-    for (k = 0; k < 3; k++) {
-        sc.rowF[k] = p->f0[k] + p->fdy[k] * ((float)y - p->fy0);
-    }
-    sc.qOne = p->fdx[2] == 0.0f && p->fdy[2] == 0.0f && p->f0[2] == 1.0f;
-    const int half = (f->meia2 || (f->meiaAmp && span_magnified(p, f, sc.rowF, sc.qOne, xs, xe))) && p->hasTex &&
-                     !gx_fast_exact;
-    for (k = 0; k < 5; k++) {
-        sc.base[k] = (uint32_t)(int32_t)(p->c[k] + (int64_t)p->dy[k] * y + (int64_t)p->dx[k] * xs);
-    }
-    sc.crow = f->cimg + (size_t)y * (size_t)f->cwidth * 2u;
-    sc.zrow = f->zimg ? f->zimg + (size_t)y * (size_t)f->cwidth * 2u : NULL;
-    sc.zw = zsel != 0 && f->zupd;
-    sc.zE = -1;
-    if (zsel != 0) {
-        /* z (com o arredondamento) no 1o e no ultimo pixel do trecho; expoente = quantos 1 no topo dos 18 bits (ate 7) */
-        const int64_t za = (int64_t)(int32_t)sc.base[GXP_Z] + 128, zb = za + (int64_t)p->dx[GXP_Z] * (xe - xs);
-        if ((uint64_t)za < 0x4000000u && (uint64_t)zb < 0x4000000u) {
-            const int ea = __builtin_clz(~((uint32_t)za << 6)), eb = __builtin_clz(~((uint32_t)zb << 6));
-            if ((ea < 7 ? ea : 7) == (eb < 7 ? eb : 7)) {
-                sc.zE = ea < 7 ? ea : 7;
-            }
-        }
-    }
-    sc.covW = ctx->covW && y < COV_H ? g_cov[y] : NULL;
-    sc.covR = ctx->covR && y < COV_H ? g_cov[y] : NULL;
+    int k;
+    sc->p = p;
+    sc->f = f;
+    sc->ctx = ctx;
+    sc->qOne = p->fdx[2] == 0.0f && p->fdy[2] == 0.0f && p->f0[2] == 1.0f;
+    sc->zw = zsel != 0 && f->zupd;
+    sc->dth = vdup_n_u8(0);
+    sc->thr = vdup_n_u8(0);
     /* constantes do combinador e do blender: so quando o programa muda (trechos seguidos costumam ser
      * do mesmo triangulo) */
     if (ctx->rProg != (const void *)f || ctx->rGen != f->gen) {
@@ -3544,22 +3517,92 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
             ctx->shO[k] = vcombine_s16(vqrshrn_n_s32(vmulq_n_s32(l0, d), 9), vqrshrn_n_s32(vmulq_n_s32(l1, d), 9));
         }
     }
-    sc.dth = vdup_n_u8(0);
+    return zsel;
+}
+
+/* span_magnified sem divisoes (lote 305): dS = (dS0*q - s*dq)/q^2, e o numerador nao depende de x: um valor por linha,
+ * comparado com q^4 na ponta de menor q */
+static inline __attribute__((always_inline)) int span_magnified1(const GxPrim *p, const FastProg *f, const float *rowF, int qOne,
+                                                                 int xs, int xe) {
+    float nS = p->fdx[0], nT = p->fdx[1], lim = 16.0f * 16.0f;
+    int k;
+    if (!qOne) {
+        float q0 = rowF[2] + p->fdx[2] * ((float)xs - p->fx0), q1 = rowF[2] + p->fdx[2] * ((float)(xe - 1) - p->fx0);
+        q0 = fabsf(q0);
+        q1 = fabsf(q1);
+        if (q1 < q0) {
+            q0 = q1;
+        }
+        if (q0 < 1e-6f) {
+            return 0;
+        }
+        nS = p->fdx[0] * rowF[2] - rowF[0] * p->fdx[2];
+        nT = p->fdx[1] * rowF[2] - rowF[1] * p->fdx[2];
+        q0 *= q0;
+        lim *= q0 * q0;
+    }
+    for (k = 0; k < 2; k++) {
+        if (f->useT[k]) {
+            const float a = nS * f->t[k].scaleS, b = nT * f->t[k].scaleT;
+            if (a * a + b * b > lim) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* uma linha. FOG0: a neblina e zero na linha toda (so GS = BLM_NEBLINA). NOVO: chamado por triangulo inteiro */
+static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, const int zsel, int y, int xs, int xe,
+                                                                const int fog0, const int GS, const int NCH, const int NOVO) {
+    const GxPrim *const p = sc->p;
+    const FastProg *const f = sc->f;
+    FastCtx *const ctx = sc->ctx;
+    const int useT0 = f->useT[0], useT1 = f->useT[1];
+    int k, xc;
+
+    sc->xs = xs;
+    sc->xe = xe;
+    sc->y = y;
+    #pragma GCC unroll 4
+    for (k = 0; k < 3; k++) {
+        sc->rowF[k] = p->f0[k] + p->fdy[k] * ((float)y - p->fy0);
+    }
+    const int half = (f->meia2 || (f->meiaAmp && (NOVO ? span_magnified1(p, f, sc->rowF, sc->qOne, xs, xe)
+                                                       : span_magnified(p, f, sc->rowF, sc->qOne, xs, xe)))) &&
+                     p->hasTex && !gx_fast_exact;
+    for (k = 0; k < 5; k++) {
+        sc->base[k] = (uint32_t)(int32_t)(p->c[k] + (int64_t)p->dy[k] * y + (int64_t)p->dx[k] * xs);
+    }
+    sc->crow = f->cimg + (size_t)y * (size_t)f->cwidth * 2u;
+    sc->zrow = f->zimg ? f->zimg + (size_t)y * (size_t)f->cwidth * 2u : NULL;
+    sc->zE = -1;
+    if (zsel != 0) {
+        /* z (com o arredondamento) no 1o e no ultimo pixel do trecho; expoente = quantos 1 no topo dos 18 bits (ate 7) */
+        const int64_t za = (int64_t)(int32_t)sc->base[GXP_Z] + 128, zb = za + (int64_t)p->dx[GXP_Z] * (xe - xs);
+        if ((uint64_t)za < 0x4000000u && (uint64_t)zb < 0x4000000u) {
+            const int ea = __builtin_clz(~((uint32_t)za << 6)), eb = __builtin_clz(~((uint32_t)zb << 6));
+            if ((ea < 7 ? ea : 7) == (eb < 7 ? eb : 7)) {
+                sc->zE = ea < 7 ? ea : 7;
+            }
+        }
+    }
+    sc->covW = ctx->covW && y < COV_H ? g_cov[y] : NULL;
+    sc->covR = ctx->covR && y < COV_H ? g_cov[y] : NULL;
     if (f->cdith) {
         /* (a linha do padrao tem 4 valores: a palavra girada pelo x do inicio e repetida da os 8 do grupo) */
         extern const uint8_t gx_dith[3][4][4];
         const unsigned r = 8u * ((unsigned)xs & 3u);
         uint32_t w;
         memcpy(&w, gx_dith[f->cdith][y & 3], 4);
-        sc.dth = vreinterpret_u8_u32(vdup_n_u32(r ? (w >> r) | (w << (32u - r)) : w));
+        sc->dth = vreinterpret_u8_u32(vdup_n_u32(r ? (w >> r) | (w << (32u - r)) : w));
     }
-    sc.thr = vdup_n_u8(0);
     if (f->ac == 3) {
         uint8_t t[8];
         for (k = 0; k < 8; k++) {
             t[k] = (uint8_t)(bayer4[y & 3][(xs + k) & 3] * 16 + 8);
         }
-        sc.thr = vld1_u8(t);
+        sc->thr = vld1_u8(t);
     }
 
     for (xc = xs; xc <= xe; xc += 8 * NCH) {
@@ -3572,19 +3615,19 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
         if (gx_pld && xc + 8 * NCH <= xe) {
             /* o bloco seguinte (64 pixels = 2 linhas de cache em cada buffer) */
             const size_t o = (size_t)(xc + 8 * NCH) * 2u;
-            __builtin_prefetch(sc.crow + o);
-            __builtin_prefetch(sc.crow + o + 64);
-            if (sc.zrow != NULL) {
-                __builtin_prefetch(sc.zrow + o);
-                __builtin_prefetch(sc.zrow + o + 64);
+            __builtin_prefetch(sc->crow + o);
+            __builtin_prefetch(sc->crow + o + 64);
+            if (sc->zrow != NULL) {
+                __builtin_prefetch(sc->zrow + o);
+                __builtin_prefetch(sc->zrow + o + 64);
             }
         }
         /* --- 1. profundidade --- */
         switch (zsel) {
-            case 0: nl = sc.covR ? zph_tpl(&sc, xc, ng, mk, zn, live, 0, 0, 0, 1) : zph_tpl(&sc, xc, ng, mk, zn, live, 0, 0, 0, 0); break;
-            case 1: nl = zph_tpl(&sc, xc, ng, mk, zn, live, 1, 0, 0, 0); break;
-            case 2: nl = zph_tpl(&sc, xc, ng, mk, zn, live, 1, 1, 0, 0); break;
-            default: nl = zph_tpl(&sc, xc, ng, mk, zn, live, 1, 1, 1, 0); break;
+            case 0: nl = sc->covR ? zph_tpl(sc, xc, ng, mk, zn, live, 0, 0, 0, 1) : zph_tpl(sc, xc, ng, mk, zn, live, 0, 0, 0, 0); break;
+            case 1: nl = zph_tpl(sc, xc, ng, mk, zn, live, 1, 0, 0, 0); break;
+            case 2: nl = zph_tpl(sc, xc, ng, mk, zn, live, 1, 1, 0, 0); break;
+            default: nl = zph_tpl(sc, xc, ng, mk, zn, live, 1, 1, 1, 0); break;
         }
         ctx->mG += (uint32_t)ng; /* (medicao hidden_stats) */
         ctx->mL += (uint32_t)nl;
@@ -3598,7 +3641,7 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
             uint32_t tmp[4 * NCH + 8];
             const int n2 = 4 * nl, ng2 = (n2 + 7) >> 3;
             int j, t;
-            tcph_half_tpl(&sc, xc, live, nl, S, T, !sc.qOne);
+            tcph_half_tpl(sc, xc, live, nl, S, T, !sc->qOne);
             for (j = n2; j < 8 * ng2; j++) {
                 S[j] = S[n2 - 1];
                 T[j] = T[n2 - 1];
@@ -3630,22 +3673,22 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
             if (!p->hasTex) {
                 memset(S, 0, (size_t)nl * 8u * sizeof(float));
                 memset(T, 0, (size_t)nl * 8u * sizeof(float));
-            } else if (sc.qOne) {
-                tcph_tpl(&sc, xc, live, nl, S, T, 0);
+            } else if (sc->qOne) {
+                tcph_tpl(sc, xc, live, nl, S, T, 0);
             } else if (!gx_fast_exact) {
-                tcph_tpl(&sc, xc, live, nl, S, T, 1);
+                tcph_tpl(sc, xc, live, nl, S, T, 1);
             } else {
                 for (li = 0; li < nl; li++) {
                     const int xb = xc + 8 * live[li];
                     for (t = 0; t < 8; t++) {
                         float fx = (float)(xb + t) - p->fx0;
-                        float q = sc.rowF[2] + p->fdx[2] * fx, rq;
+                        float q = sc->rowF[2] + p->fdx[2] * fx, rq;
                         if (fabsf(q) < 1e-12f) {
                             q = 1e-12f;
                         }
                         rq = 1.0f / q;
-                        S[8 * li + t] = (sc.rowF[0] + p->fdx[0] * fx) * rq;
-                        T[8 * li + t] = (sc.rowF[1] + p->fdx[1] * fx) * rq;
+                        S[8 * li + t] = (sc->rowF[0] + p->fdx[0] * fx) * rq;
+                        T[8 * li + t] = (sc->rowF[1] + p->fdx[1] * fx) * rq;
                     }
                 }
             }
@@ -3669,15 +3712,61 @@ static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p
         }
         /* --- 3. o resto, grupo a grupo --- */
         switch (GS) {
-            case BLM_COR * 2: if (sc.covW) { GRP_LOOP(BLM_COR, 0, 1) } else { GRP_LOOP(BLM_COR, 0, 0) } break;
+            case BLM_COR * 2: if (sc->covW) { GRP_LOOP(BLM_COR, 0, 1) } else { GRP_LOOP(BLM_COR, 0, 0) } break;
             case BLM_COR * 2 + 1: GRP_LOOP(BLM_COR, 1, 0) break;
-            case BLM_NEBLINA * 2: if (sc.covW) { GRP_LOOP(BLM_NEBLINA, 0, 1) } else { GRP_LOOP(BLM_NEBLINA, 0, 0) } break;
-            case BLM_NEBLINA * 2 + 1: GRP_LOOP(BLM_NEBLINA, 1, 0) break;
-            case BLM_NEB_ALFA * 2: if (sc.covW) { GRP_LOOP(BLM_NEB_ALFA, 0, 1) } else { GRP_LOOP(BLM_NEB_ALFA, 0, 0) } break;
+            case BLM_NEBLINA * 2: if (fog0) { if (sc->covW) { GRP_LOOP(BLM_COR, 0, 1) } else { GRP_LOOP(BLM_COR, 0, 0) } } else if (sc->covW) { GRP_LOOP(BLM_NEBLINA, 0, 1) } else { GRP_LOOP(BLM_NEBLINA, 0, 0) } break;
+            case BLM_NEBLINA * 2 + 1: if (fog0) { GRP_LOOP(BLM_COR, 1, 0) } else { GRP_LOOP(BLM_NEBLINA, 1, 0) } break;
+            case BLM_NEB_ALFA * 2: if (sc->covW) { GRP_LOOP(BLM_NEB_ALFA, 0, 1) } else { GRP_LOOP(BLM_NEB_ALFA, 0, 0) } break;
             case BLM_NEB_ALFA * 2 + 1: GRP_LOOP(BLM_NEB_ALFA, 1, 0) break;
-            case BLM_GERAL * 2: if (sc.covW) { GRP_LOOP(BLM_GERAL, 0, 1) } else { GRP_LOOP(BLM_GERAL, 0, 0) } break;
+            case BLM_GERAL * 2: if (sc->covW) { GRP_LOOP(BLM_GERAL, 0, 1) } else { GRP_LOOP(BLM_GERAL, 0, 0) } break;
             default: GRP_LOOP(BLM_GERAL, 1, 0) break;
         }
+    }
+}
+
+static inline __attribute__((always_inline)) void span_fused_tpl(const GxPrim *p, const FastProg *f, FastCtx *ctx, int y,
+                                                                 int xs, int xe, const int GS, const int NCH) {
+    SpanCtx sc;
+    const int zsel = span_setup(&sc, p, f, ctx);
+    span_line_tpl(&sc, zsel, y, xs, xe, 0, GS, NCH, 0);
+}
+
+#define OWN_N 64
+static inline __attribute__((always_inline)) int row_mine_t(const uint8_t *own, int y, int band, int nb) {
+    return nb == 1 || own[(y >> 1) & (OWN_N - 1)] == band;
+}
+static int span_crop(const GxPrim *p, const FastProg *f, int y, int *pxs, int *pxe);
+
+/* a neblina (alfa do sombreamento) e zero no trecho inteiro? (ver gx_span_fused) */
+static inline __attribute__((always_inline)) int span_fog0(const GxPrim *p, int y, int xs, int xe) {
+    const int64_t a0 = p->c[GXP_A] + (int64_t)p->dy[GXP_A] * y + (int64_t)p->dx[GXP_A] * xs;
+    const int64_t a1 = a0 + (int64_t)p->dx[GXP_A] * (xe - xs);
+    return a0 < 0x8000 && a1 < 0x8000 && a0 > -0x40000000LL && a1 > -0x40000000LL;
+}
+
+/* lote 305: o triangulo inteiro numa chamada. Antes, cada linha passava por 4 funcoes e refazia o que so muda de um
+ * triangulo para outro (~170 instrucoes por linha, 18 a 23% da pintura em Kakariko e no lago Hylia). */
+static inline __attribute__((always_inline)) void tri_fused_tpl(const GxPrim *p, const FastProg *f, FastCtx *ctx,
+                                                                const TriEdges *g, const uint8_t *own, int band, int nb,
+                                                                const int GS) {
+    SpanCtx sc;
+    const int crop = f->crop && !ctx->covW && !ctx->covR;
+    const int fogt = (GS >> 1) == BLM_NEBLINA && gx_fog_skip;
+    int y = g->ys, zsel;
+    const int ye = g->ye;
+    while (y <= ye && !row_mine_t(own, y, band, nb)) { /* (triangulo so da outra thread: sai sem montar nada) */
+        y++;
+    }
+    if (y > ye) {
+        return;
+    }
+    zsel = span_setup(&sc, p, f, ctx);
+    for (; y <= ye; y++) {
+        int xs, xe;
+        if (!row_mine_t(own, y, band, nb) || !tri_span(g, y, &xs, &xe) || (crop && !span_crop(p, f, y, &xs, &xe))) {
+            continue;
+        }
+        span_line_tpl(&sc, zsel, y, xs, xe, fogt && span_fog0(p, y, xs, xe), GS, FCH, 1);
     }
 }
 #undef GRP_LOOP
@@ -3689,6 +3778,16 @@ SPFN(0) SPFN(1) SPFN(2) SPFN(3) SPFN(4) SPFN(5) SPFN(6) SPFN(7)
 #undef SPFN
 static void (*const g_spanFused[8])(const GxPrim *, const FastProg *, FastCtx *, int, int, int) = {
     span_fused_0, span_fused_1, span_fused_2, span_fused_3, span_fused_4, span_fused_5, span_fused_6, span_fused_7
+};
+#define TPFN(g_)                                                                                                    \
+    static __attribute__((noinline)) void tri_fused_##g_(const GxPrim *p, const FastProg *f, FastCtx *ctx,           \
+                                                         const TriEdges *g, const uint8_t *own, int band, int nb) {  \
+        tri_fused_tpl(p, f, ctx, g, own, band, nb, g_);                                                              \
+    }
+TPFN(0) TPFN(1) TPFN(2) TPFN(3) TPFN(4) TPFN(5) TPFN(6) TPFN(7)
+#undef TPFN
+static void (*const g_triFused[8])(const GxPrim *, const FastProg *, FastCtx *, const TriEdges *, const uint8_t *, int, int) = {
+    tri_fused_0, tri_fused_1, tri_fused_2, tri_fused_3, tri_fused_4, tri_fused_5, tri_fused_6, tri_fused_7
 };
 /* a versao unica de antes (gsel decidido a cada trecho), para comparar no aparelho (--sem-spec) */
 static void span_fused_gen(const GxPrim *p, const FastProg *f, FastCtx *ctx, int y, int xs, int xe) {
@@ -4799,7 +4898,6 @@ void gx_batch_reading(const void *p, size_t n) {
  * desenha enquanto a thread do desenho ainda le os comandos, entao ela recebe mais linhas; a divisao se
  * ajusta sozinha (gx_batch_flush) para as duas terminarem juntas. 64 partes: cada passo muda pouco (com
  * 16 partes a divisao ficava pulando entre duas posicoes e um quadro em cada 2 perdia ~1,4 ms). */
-#define OWN_N 64
 static uint8_t g_own[OWN_N];
 static int g_helperShare = -1; /* pares de linhas (de OWN_N) da auxiliar */
 
@@ -4847,9 +4945,6 @@ static void set_share(int k) {
     }
 }
 
-static inline __attribute__((always_inline)) int row_mine_t(const uint8_t *own, int y, int band, int nb) {
-    return nb == 1 || own[(y >> 1) & (OWN_N - 1)] == band;
-}
 
 /* A principal pega trabalho da auxiliar (ideia do port do Hexen II): quando a principal acaba as linhas
  * dela no fim do lote e a auxiliar ainda nao acabou as suas, a principal pede metade das partes de linhas
@@ -5180,6 +5275,14 @@ static void run_jobs(FastCtx *ctx, int band, int nb, int i0, int i1) {
                 if ((j->flags & JOBF_LAZY) && (!rows_any(own, j->lys, j->lye, band, nb) || !tri_ready(j))) {
                     break;
                 }
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+                if (f->fused && gx_tri_whole && gx_spanspec && !gx_pld && f->lskip == NULL) {
+                    if (!f->dead) {
+                        g_triFused[(f->fblm * 2 + (f->needMem ? 1 : 0)) & 7](&j->P, f, ctx, &j->g, own, band, nb);
+                    }
+                    break;
+                }
+#endif
                 for (y = j->g.ys; y <= j->g.ye; y++) {
                     int xs, xe;
                     if (row_mine_t(own, y, band, nb) && tri_span(&j->g, y, &xs, &xe)) {

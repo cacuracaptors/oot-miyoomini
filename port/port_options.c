@@ -206,6 +206,7 @@ int port_opt_test_warp = -1;      /* teste: abrir o jogo direto num lugar (numer
 int port_opt_test_warp_adult = 0; /* ...com Link adulto */
 int port_opt_test_warp_hour = -1; /* ...a essa hora do dia (-1 = a do save de teste) */
 int port_opt_test_lens = 0;       /* ...com a Lente da Verdade sempre ligada (teste da issue #5) */
+extern int gx_tri_whole; /* port/gfx/gfx_fast.inc: lote 305 */
 extern int gx_hidden_stats; /* port/gfx/gfx_fast.inc: medicao dos triangulos escondidos no log */
 extern int port_opt_reload_overlays; /* port/ovl_reset.c */
 extern int gx_tex_meia; /* port/gfx/gfx_fast.inc: texturas ampliadas amostradas nos pixels pares */
@@ -704,6 +705,8 @@ static const struct {
     { "Diagnostics", "test_warp_adult", "", &port_opt_test_warp_adult, "with test_warp: 1 = adult Link, 0 = child Link" },
     { "Diagnostics", "test_warp_hour", "", &port_opt_test_warp_hour, "with test_warp: the hour of the day the game starts at (0 to 23, e.g. 12 = noon); -1 = the test save's own time" },
     { "Diagnostics", "test_lens", "", &port_opt_test_lens, "with test_warp: 1 = the Lens of Truth stays on (testing); 2 = also as in rooms that show hidden objects; 0 = normal" },
+    { "Diagnostics", "whole_triangle", "", &gx_tri_whole,
+      "1 = each triangle is drawn in one go (default), 0 = row by row, as before (testing)" },
     { "Diagnostics", "hidden_stats", "", &gx_hidden_stats,
       "1 = every 3 s an [oculto] line in log.txt: how many triangles end up fully hidden behind what was already drawn and how much drawing time they take (measuring costs a little CPU), 2 = also every 10 s a [tamanho] table: drawing time by triangle size, 0 = off" },
     { "Diagnostics", "slow_capture_ms", "captura_lenta", &gx_slowcap_ms,
@@ -1095,6 +1098,7 @@ static const struct {
     { "reload_overlays", 1 },
     { "perf_trace", 0 },
     { "frame_trace", 0 },
+    { "whole_triangle", 1 },
     { "hidden_stats", 0 },
     { "test_warp", -1 },
     { "test_warp_adult", 0 },
