@@ -212,6 +212,7 @@ typedef struct {
      * por tipo de triangulo desta thread: [0] todos, [1] escondidos inteiros (nenhum grupo vivo), [2] sem linha desta
      * thread ou recusados na montagem, [3] programas fora do caminho fundido (nao contam grupos) */
     uint32_t mG, mL;
+    uint32_t mR; /* dos vivos, quantos pelas receitas em assembly (rec_run) */
     uint64_t mT[4];
     uint32_t mN[4], mGs[2], mLs;
     /* (hidden_stats = 2) por tamanho do triangulo (med_cls), nesta thread, desde que o jogo abriu: tempo e quantos com linha
@@ -546,7 +547,9 @@ void gx_premix_stats(double *ms, unsigned *n) {
 }
 static uint64_t g_pmNs0;
 static unsigned g_pmN0;
+int gx_rec_pct(void);
 void gx_premix_print(void) { /* (no log, junto da resolucao: so o trecho desde a ultima vez) */
+    fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d)\n", gx_rec_pct(), gx_rec);
     const unsigned n = g_pmN - g_pmN0;
     if (n) {
         fprintf(stderr, "[mistura] texturas deslizando misturadas: %u (%.3f ms cada)\n", n,
@@ -3554,7 +3557,7 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "vshrn.i16 d30, q15, #8\n\t"                                                                                 \
     "vshrn.i16 d20, q10, #8\n\t"
 /* pontilhado e 5551 (q11), z novo (q14) */
-#define RA_PACK(r, g, b, G, B)                                                                                   \
+#define RA_PACK(r, g, b, G, B, SWAP)                                                                                   \
     "vqadd.u8 " r ", " r ", d7\n\t"                                                                              \
     "vqadd.u8 " g ", " g ", d7\n\t"                                                                              \
     "vqadd.u8 " b ", " b ", d7\n\t"                                                                              \
@@ -3565,10 +3568,10 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "vsri.16 q11, " G ", #5\n\t"                                                                                 \
     "vrev16.8 q14, q14\n\t"                                                                                      \
     "vsri.16 q11, " B ", #10\n\t"                                                                                \
-    "vorr.i16 q11, #1\n\t"                                                                                       \
-    "vrev16.8 q11, q11\n\t"
-#define RA_PACK0 RA_PACK("d20", "d24", "d26", "q12", "q13")
-#define RA_PACKF RA_PACK("d28", "d30", "d20", "q15", "q10")
+    "vorr.i16 q11, #1\n\t" SWAP
+#define RA_BE "vrev16.8 q11, q11\n\t" /* cor na ordem do N64; no jogo, com a imagem maior, e a do processador (cle) */
+#define RA_PACK0(S) RA_PACK("d20", "d24", "d26", "q12", "q13", S)
+#define RA_PACKF(S) RA_PACK("d28", "d30", "d20", "q15", "q10", S)
 #define RA_FULL                                                                                                  \
     "cmn %[t], #1\n\t"                                                                                           \
     "bne 5f\n\t"                                                                                                 \
@@ -3639,23 +3642,45 @@ static inline __attribute__((always_inline)) void rec_run(const SpanCtx *sc, int
     }
     ctx->rk.base = b;
     ctx->rk.dth = sc->dth;
-    if (!fog) {
-        if (rec == REC_LERP_SH) {
-            RA_GO(RA_TEX2, RA_SH0, RA_MUL, RA_PACK0, RA_FULL, "");
-        } else if (rec == REC_T0_SH_K) {
-            RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K, RA_PACK0, RA_FULL, "");
+    if (sc->f->cle) {
+        if (!fog) {
+            if (rec == REC_LERP_SH) {
+                RA_GO(RA_TEX2, RA_SH0, RA_MUL, RA_PACK0(""), RA_FULL, "");
+            } else if (rec == REC_T0_SH_K) {
+                RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K, RA_PACK0(""), RA_FULL, "");
+            } else {
+                RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K "vmov.i8 d30, #0xE0\n\t" "vtst.8 d31, d31, d30\n\t", RA_PACK0(""), "",
+                      "vand d30, d30, d31\n\t");
+            }
         } else {
-            RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K "vmov.i8 d30, #0xE0\n\t" "vtst.8 d31, d31, d30\n\t", RA_PACK0, "",
-                  "vand d30, d30, d31\n\t");
+            if (rec == REC_LERP_SH) {
+                RA_GO(RA_TEX2, RA_SHF, RA_MUL, RA_FOG RA_PACKF(""), RA_FULL, "");
+            } else if (rec == REC_T0_SH_K) {
+                RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RA_FOG RA_PACKF(""), RA_FULL, "");
+            } else {
+                RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K "vmov.i8 d27, #0xE0\n\t" "vtst.8 d27, d31, d27\n\t", RA_FOG RA_PACKF(""), "",
+                      "vand d30, d30, d27\n\t");
+            }
         }
     } else {
-        if (rec == REC_LERP_SH) {
-            RA_GO(RA_TEX2, RA_SHF, RA_MUL, RA_FOG RA_PACKF, RA_FULL, "");
-        } else if (rec == REC_T0_SH_K) {
-            RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RA_FOG RA_PACKF, RA_FULL, "");
+        if (!fog) {
+            if (rec == REC_LERP_SH) {
+                RA_GO(RA_TEX2, RA_SH0, RA_MUL, RA_PACK0(RA_BE), RA_FULL, "");
+            } else if (rec == REC_T0_SH_K) {
+                RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K, RA_PACK0(RA_BE), RA_FULL, "");
+            } else {
+                RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K "vmov.i8 d30, #0xE0\n\t" "vtst.8 d31, d31, d30\n\t", RA_PACK0(RA_BE), "",
+                      "vand d30, d30, d31\n\t");
+            }
         } else {
-            RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K "vmov.i8 d27, #0xE0\n\t" "vtst.8 d27, d31, d27\n\t", RA_FOG RA_PACKF, "",
-                  "vand d30, d30, d27\n\t");
+            if (rec == REC_LERP_SH) {
+                RA_GO(RA_TEX2, RA_SHF, RA_MUL, RA_FOG RA_PACKF(RA_BE), RA_FULL, "");
+            } else if (rec == REC_T0_SH_K) {
+                RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RA_FOG RA_PACKF(RA_BE), RA_FULL, "");
+            } else {
+                RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K "vmov.i8 d27, #0xE0\n\t" "vtst.8 d27, d31, d27\n\t", RA_FOG RA_PACKF(RA_BE), "",
+                      "vand d30, d30, d27\n\t");
+            }
         }
     }
 }
@@ -3929,11 +3954,12 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             }
         }
         /* --- 3. o resto, grupo a grupo --- */
-        if (((GS >> 1) == BLM_COR || (GS >> 1) == BLM_NEBLINA) && !(GS & 1) && f->rec && gx_rec && sc->zw && !f->cle) {
+        if (((GS >> 1) == BLM_COR || (GS >> 1) == BLM_NEBLINA) && !(GS & 1) && f->rec && gx_rec && sc->zw) {
             /* (o grupo que passaria do fim da linha da tela, se houver, fica para o caminho geral) */
             const int g = live[nl - 1];
             const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
             if (nr > 0) {
+                ctx->mR += (uint32_t)nr;
                 rec_run(sc, xc, nr, live, mk, zn, txb[0], (GS >> 1) == BLM_NEBLINA && !fog0);
             }
             if (nr == nl) {
@@ -4697,6 +4723,16 @@ static struct {
 } g_tgt[8]; /* buffers escritos pela fila */
 static int g_nTgt;
 static FastCtx g_ctx[2];
+
+/* (log, ao sair) % dos grupos de 8 pixels pintados pelas receitas em assembly: 0 = o caminho novo nao esta sendo usado */
+int gx_rec_pct(void) {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const double l = (double)g_ctx[0].mL + g_ctx[1].mL;
+    return l > 0 ? (int)(100.0 * ((double)g_ctx[0].mR + g_ctx[1].mR) / l + 0.5) : 0;
+#else
+    return 0;
+#endif
+}
 
 static int fast_ok(void) {
     return gx_fast && !gx.nProbe && gx.cimg.siz == 2 && gx.cimg.addr != NULL;
