@@ -705,7 +705,7 @@ static const struct {
     { "Diagnostics", "test_warp_hour", "", &port_opt_test_warp_hour, "with test_warp: the hour of the day the game starts at (0 to 23, e.g. 12 = noon); -1 = the test save's own time" },
     { "Diagnostics", "test_lens", "", &port_opt_test_lens, "with test_warp: 1 = the Lens of Truth stays on (testing); 2 = also as in rooms that show hidden objects; 0 = normal" },
     { "Diagnostics", "hidden_stats", "", &gx_hidden_stats,
-      "1 = every 3 s an [oculto] line in log.txt: how many triangles end up fully hidden behind what was already drawn and how much drawing time they take (measuring costs a little CPU), 0 = off" },
+      "1 = every 3 s an [oculto] line in log.txt: how many triangles end up fully hidden behind what was already drawn and how much drawing time they take (measuring costs a little CPU), 2 = also every 10 s a [tamanho] table: drawing time by triangle size, 0 = off" },
     { "Diagnostics", "slow_capture_ms", "captura_lenta", &gx_slowcap_ms,
       "N = save (lento_NN.cap) the frame after one that took more than N ms to draw; 0 = off" },
     { "Diagnostics", "slow_capture_after", "captura_inicio", &gx_slowcap_after,

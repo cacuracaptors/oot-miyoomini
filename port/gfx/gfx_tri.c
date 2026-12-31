@@ -1340,6 +1340,8 @@ static int tri_setup(const TriRaw *R, GxPrim *P, TriEdges *G) {
 static void fast_slot(GxPrim **p, TriEdges **g);
 static int fast_ok(void);
 static int fast_tri_lazy(const TriRaw *R);
+static void med_draw_tri(const GxVtx *a, const GxVtx *b, const GxVtx *c); /* (hidden_stats = 2) */
+extern int gx_hidden_stats;
 
 void gx_draw_tri(const GxVtx *a, const GxVtx *b, const GxVtx *c) {
     GxPrim Ploc, *Pp = &Ploc;
@@ -1347,6 +1349,10 @@ void gx_draw_tri(const GxVtx *a, const GxVtx *b, const GxVtx *c) {
     TriRaw R;
     int y;
 
+    if (__builtin_expect(gx_hidden_stats == 2, 0) && fast_ok()) {
+        med_draw_tri(a, b, c);
+        return;
+    }
     gx_pipe_begin();
     gx.drawKind = 'T';
     if (gx.cimg.addr == NULL) {
