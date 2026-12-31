@@ -5,8 +5,8 @@
  * opcao cpu_clock (1800 no Mini Plus, 1600 nos outros) e o piso auto_clock_min (1200, o do sistema), de 100 em 100:
  *  - um desenho apertado sobe o clock na hora, antes de a resolucao dinamica tirar pontos (gx_hr_pass_end);
  *  - com a imagem abaixo da maxima o clock e sempre o teto;
- *  - desce 100 MHz quando, com a imagem na maxima, os desenhos dos ultimos segundos ainda caberiam com folga no clock de
- *    baixo. Se apertar logo depois de descer, a espera para descer de novo dobra (2 a 32 s).
+ *  - desce quando, com a imagem na maxima, os desenhos dos ultimos segundos ainda caberiam com folga num clock menor.
+ *    Se apertar logo depois de descer, a espera para descer de novo dobra (2 a 8 s).
  *
  * O PLL e trocado daqui (os registradores do cpuclock do OnionOS, na mesma sequencia, sem abrir outro programa no meio do
  * jogo): 0,12 a 0,25 ms, medido no emulador de PS1 (lote 102 de la). So entre clocks com o mesmo divisor (800 a 2000).
@@ -147,7 +147,7 @@ double port_clk_draw(double ms, double ema, int spike, int topo, double alvo) {
                     f = hi;
                 }
             }
-            g_wait = t - g_tDown < 6000000000ull ? (g_wait < 16000000000ull ? g_wait * 2 : 32000000000ull) : 2000000000ull;
+            g_wait = t - g_tDown < 6000000000ull ? (g_wait < 8000000000ull ? g_wait * 2 : 8000000000ull) : 2000000000ull;
             g_ups++;
             return go(f);
         }
@@ -156,9 +156,18 @@ double port_clk_draw(double ms, double ema, int spike, int topo, double alvo) {
         t = now_ns();
         /* (o maior de todos pode ser um tropeco isolado: vale o segundo) */
         if (t - g_tChange >= g_wait && g_m2 * g_cur / (g_cur - 100) < alvo * 0.88) {
+            /* (lote 311) direto para o menor clock em que ainda cabe: de 100 em 100, a espera entre as descidas deixava
+             * as cenas leves quase todas no teto */
+            int f = ((int)(g_m2 * g_cur / (alvo * 0.88)) + 100) / 100 * 100;
+            if (f < lo) {
+                f = lo;
+            }
+            if (f > g_cur - 100) {
+                f = g_cur - 100;
+            }
             g_tDown = t;
             g_downs++;
-            return go(g_cur - 100);
+            return go(f);
         }
         if (g_n >= 90) {
             window();

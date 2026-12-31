@@ -142,6 +142,7 @@ typedef struct {
     uint32_t fzero;             /* entradas de R que ficam zeradas */
     int fblm;                   /* forma do blender (BLM_*) */
     int recA;                   /* RALFA_* */
+    int recP;                   /* conta feita na textura antes da receita (ver rec_pre): 1 = KK_T0; 2 = TKT_KKK e TT_K */
     int rec;                    /* receita em assembly (REC_*, ver rec_run); 0 = caminho geral */
     /* 1 = a ultima mistura e (cor * a + memoria * (1 - a)) com o alfa da entrada, sem pontilhado nem gravar z: onde o
      * alfa e 0 o pixel fica exatamente como estava, entao ele sai da mascara (sem misturar nem gravar). As partes
@@ -2293,12 +2294,14 @@ enum {
 enum { KS_T0, KS_T1, KS_SH, KS_K3, KS_K1, KS_T0A, KS_T1A, KS_SHA, KS_BAD };
 enum { REC_NENHUMA, REC_T0_SH_K, REC_T0_SH_KA, REC_LERP_SH, REC_T0_SH,
        REC_T0, /* so a textura, opaca, sem gravar profundidade: o ceu */
+       REC_K, /* cor lisa opaca, sem textura: fundos de cenas */
        /* transparentes (lote 307): com neblina, vezes luz (a agua); e sem luz, (K0 - K1) * textura + K3 (brilhos) */
        REC_B_SH, REC_B_SH_K, REC_B_KK,
+       REC_B_PRE, /* cor e alfa prontos por rec_pre: chamas de 2 texturas (logotipo da abertura, cena do Ganondorf) */
        REC_B_KK_N, /* REC_B_KK com neblina: o fogo das bruxas, na abertura (8,6 telas de transparencia) */
        REC_B_T_K, /* textura * constante, com neblina: a agua do Dominio Zora */
        REC_B_K }; /* cor lisa translucida, sem textura: os claroes e escurecimentos de tela inteira (lote 308) */
-enum { RALFA_CONST, RALFA_T0A, RALFA_T0A_K, RALFA_CONTA }; /* de onde vem o alfa dos REC_B_SH*: a conta (com T0.a e T1.a) e feita
+enum { RALFA_CONST, RALFA_T0A, RALFA_T0A_K, RALFA_CONTA, RALFA_T0A_SH }; /* de onde vem o alfa dos REC_B_SH*: a conta (com T0.a e T1.a) e feita
                                                             * antes, por grupo, e o assembly le pronto */ /* receitas (rec_run): textura * luz * constante, a mesma com
                                                                 * recorte pelo alfa da textura, mistura de 2 texturas * luz */
 enum { KA_R, KA_T0A, KA_K, KA_T0A_K, KA_TT_K }; /* KA_R: o alfa sai de R[fcc[3]] (interpretador ou constante ja em R)
@@ -2851,6 +2854,7 @@ static void fused_check(FastProg *f) {
     f->fused = ok;
     f->rec = REC_NENHUMA;
     f->recA = RALFA_CONST;
+    f->recP = 0;
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
     if (ok && (f->fblm == BLM_COR || f->fblm == BLM_NEBLINA) && !f->needMem && !f->ac && f->fnsh && f->needShade[0] &&
         f->needShade[1] && f->needShade[2] && (f->needShade[3] || f->fblm == BLM_COR) && f->useT[0]) {
@@ -2866,10 +2870,43 @@ static void fused_check(FastProg *f) {
         f->kern == KERN_GEN && f->nfops == 0 && f->fcc[0] == V_T0 && f->fcc[1] == V_T0 + 1 && f->fcc[2] == V_T0 + 2) {
         f->rec = REC_T0;
     }
+    if (ok && f->fblm == BLM_COR && !f->needMem && !f->ac && !f->cvgXAlpha && !f->zupd && f->useT[1] && !f->useT[0] &&
+        f->kern == KERN_GEN && f->nfops == 0 && f->fcc[0] == V_T1 && f->fcc[1] == V_T1 + 1 && f->fcc[2] == V_T1 + 2) {
+        f->rec = REC_T0;
+    }
+    if (ok && f->fblm == BLM_COR && !f->needMem && f->ac != 3 && !f->cvgXAlpha && !f->cdith && !f->zupd && !f->useT[0] &&
+        !f->useT[1] && f->kern == KERN_K && f->nfopsA == 0 && rec_alfa(f, 0)) {
+        f->rec = REC_K;
+    }
     if (ok && f->needMem && !f->cvgXAlpha && !f->alphaCvgSel && !f->a0skip && !f->cdith && !f->zupd) {
         const int mistura = f->fblm == BLM_GERAL && !f->cyc2 && f->forceBl && f->bl[0][0] == 0 && f->bl[0][1] == 0 &&
                             f->bl[0][2] == 1 && f->bl[0][3] == 0;
-        if (f->fblm == BLM_NEB_ALFA && !f->ac && f->useT[0] && (f->kern == KERN_T0_SH || f->kern == KERN_T0_SH_K) && f->fnsh &&
+        /* (2 ciclos, o 1o so passa a cor) */
+        const int mistura2 = f->fblm == BLM_GERAL && f->cyc2 && f->forceBl && f->bl[0][0] == 0 && f->bl[0][1] == 3 &&
+                             f->bl[0][2] == 0 && f->bl[0][3] == 2 && f->bl[1][0] == 0 && f->bl[1][1] == 0 &&
+                             f->bl[1][2] == 1 && f->bl[1][3] == 0;
+        if ((mistura || mistura2) && f->ac != 3 && f->useT[0] && f->useT[1] && f->kern == KERN_TKT_KKK && f->kAcls == KA_TT_K) {
+            f->rec = REC_B_PRE;
+            f->recP = 2;
+        } else if ((mistura || mistura2) && !f->ac && f->useT[0] && (f->kern == KERN_T0_SH || f->kern == KERN_T0_SH_K) && f->fnsh &&
+                   f->needShade[0] && f->needShade[1] && f->needShade[2] && rec_alfa(f, 1)) {
+            /* textura * luz sem neblina */
+            f->recA = f->kAcls == KA_T0A ? RALFA_T0A : f->kAcls == KA_T0A_K ? RALFA_T0A_K : rec_alfa(f, 0) ? RALFA_CONST : RALFA_CONTA;
+            f->rec = f->kern == KERN_T0_SH ? REC_B_SH : REC_B_SH_K;
+        } else if ((mistura || mistura2) && !f->ac && f->useT[0] && f->kern == KERN_T0_SH && f->fnsh && f->needShade[0] &&
+                   f->needShade[1] && f->needShade[2] && f->needShade[3] && f->kAcls == KA_R && f->nfopsA == 1 &&
+                   f->fopsA[0][0] == 1 && f->fopsA[0][1] == f->fcc[3] &&
+                   ((f->fopsA[0][2] == V_T0 + 3 && f->fopsA[0][4] == V_SHADE + 3) || (f->fopsA[0][4] == V_T0 + 3 && f->fopsA[0][2] == V_SHADE + 3))) {
+            /* a fumaca da cratera: textura * luz, tambem no alfa */
+            f->recA = RALFA_T0A_SH;
+            f->rec = REC_B_SH;
+        } else if (f->fblm == BLM_NEB_ALFA && !f->ac && f->useT[0] && f->kern == KERN_KK_T0_SH && f->fnsh && f->needShade[0] &&
+                   f->needShade[1] && f->needShade[2] && f->needShade[3] && rec_alfa(f, 1)) {
+            /* a poeira da Epona: REC_B_SH com a textura ja passada pelas 2 cores */
+            f->recA = f->kAcls == KA_T0A ? RALFA_T0A : f->kAcls == KA_T0A_K ? RALFA_T0A_K : rec_alfa(f, 0) ? RALFA_CONST : RALFA_CONTA;
+            f->rec = REC_B_SH;
+            f->recP = 1;
+        } else if (f->fblm == BLM_NEB_ALFA && !f->ac && f->useT[0] && (f->kern == KERN_T0_SH || f->kern == KERN_T0_SH_K) && f->fnsh &&
             f->needShade[0] && f->needShade[1] && f->needShade[2] && f->needShade[3] && rec_alfa(f, 1)) {
             f->recA = f->kAcls == KA_T0A ? RALFA_T0A : f->kAcls == KA_T0A_K ? RALFA_T0A_K : rec_alfa(f, 0) ? RALFA_CONST : RALFA_CONTA;
             f->rec = f->kern == KERN_T0_SH ? REC_B_SH : REC_B_SH_K;
@@ -2926,10 +2963,9 @@ static const uint8_t k_lane8[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
 /* (a - b) * c / 256 arredondado + d, preso em 0..255 (como cc_loop) */
 static inline uint8x8_t cc8(uint8x8_t a, uint8x8_t b, uint8x8_t c, uint8x8_t d) {
-    uint16x8_t ac = vmull_u8(a, c), bc = vmull_u8(b, c);
-    int32x4_t lo = vreinterpretq_s32_u32(vsubl_u16(vget_low_u16(ac), vget_low_u16(bc)));
-    int32x4_t hi = vreinterpretq_s32_u32(vsubl_u16(vget_high_u16(ac), vget_high_u16(bc)));
-    int16x8_t m = vcombine_s16(vrshrn_n_s32(lo, 8), vrshrn_n_s32(hi, 8));
+    /* ((a - b) * c + 128) >> 8 em 16 bits: vqrdmulh da (2xy + 2^15) >> 16, com x = (a - b) << 6 e y = c << 1 */
+    const int16x8_t x = vshlq_n_s16(vreinterpretq_s16_u16(vsubl_u8(a, b)), 6);
+    const int16x8_t m = vqrdmulhq_s16(x, vreinterpretq_s16_u16(vshll_n_u8(c, 1)));
     return vqmovun_s16(vaddq_s16(m, vreinterpretq_s16_u16(vmovl_u8(d))));
 }
 
@@ -3771,6 +3807,9 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "vqadd.u8 d28, d28, d8\n\t"                                                                                  \
     "vqadd.u8 d30, d30, d9\n\t"                                                                                  \
     "vqadd.u8 d20, d20, d10\n\t"
+#define RB_CP                                                                                                    \
+    "vmov d20, d30\n\t"                                                                                          \
+    "vmov d30, d29\n\t"
 #define RB_BLEND(SWAP)                                                                                           \
     "vld1.8 {d22-d23}, [%[c]]\n\t" SWAP                                                                          \
     "vmvn d27, d11\n\t"                                                                                          \
@@ -3888,6 +3927,61 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "vmull.u8 q10, d31, d7\n\t"                                                                                  \
     "vrshrn.i16 d11, q10, #8\n\t"
 
+/* contas so de textura e constantes, feitas nos texels (tx) antes da receita. x * c / 256 com sinal como em cc8 */
+static __attribute__((noinline)) void rec_pre(const FastCtx *ctx, const FastProg *f, int n, const uint8_t *lv, uint8x8_t *mk,
+                                              uint32_t *tx, const uint32_t *tx1) {
+    const uint8x8_t (*const K)[3] = (const uint8x8_t (*)[3])ctx->kk;
+    int i, k;
+    if (f->recP == 1) {
+        int16x8_t d[3];
+        #pragma GCC unroll 4
+        for (k = 0; k < 3; k++) {
+            d[k] = vshlq_n_s16(vreinterpretq_s16_u16(vsubl_u8(K[0][k], K[1][k])), 6);
+        }
+        for (i = 0; i < n; i++) {
+            uint8x8x4_t t = vld4_u8((const uint8_t *)(tx + 8 * i));
+            #pragma GCC unroll 4
+            for (k = 0; k < 3; k++) {
+                t.val[k] = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(
+                    vreinterpretq_u16_s16(vqrdmulhq_s16(d[k], vreinterpretq_s16_u16(vshll_n_u8(t.val[k], 1)))), K[3][k])));
+            }
+            vst4_u8((uint8_t *)(tx + 8 * i), t);
+        }
+    } else {
+        /* ((T1 - K) * k + T0 - 0) * (K5 - K6) + K7; alfa ((T1 - k0) * k1 + T0) * k2 */
+        const int16x8_t c = vreinterpretq_s16_u16(vshll_n_u8(K[2][0], 1));
+        const int16x8_t ca = vreinterpretq_s16_u16(vshll_n_u8(ctx->kAv[1], 1));
+        const uint8x8_t lim = f->ac == 1 ? ctx->blc[3] : vdup_n_u8(0);
+        int16x8_t d[3];
+        #pragma GCC unroll 4
+        for (k = 0; k < 3; k++) {
+            d[k] = vshlq_n_s16(vreinterpretq_s16_u16(vsubl_u8(K[5][k], K[6][k])), 6);
+        }
+        for (i = 0; i < n; i++) {
+            uint8x8x4_t t = vld4_u8((const uint8_t *)(tx + 8 * i));
+            const uint8x8x4_t u = vld4_u8((const uint8_t *)(tx1 + 8 * i));
+            #pragma GCC unroll 4
+            for (k = 0; k < 3; k++) {
+                const int16x8_t a = vqrdmulhq_s16(vshlq_n_s16(vreinterpretq_s16_u16(vsubl_u8(u.val[k], K[1][k])), 6), c);
+                const uint8x8_t x = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(a), t.val[k])));
+                t.val[k] = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(
+                    vreinterpretq_u16_s16(vqrdmulhq_s16(d[k], vreinterpretq_s16_u16(vshll_n_u8(x, 1)))), K[7][k])));
+            }
+            {
+                const int16x8_t a = vqrdmulhq_s16(vshlq_n_s16(vreinterpretq_s16_u16(vsubl_u8(u.val[3], ctx->kAv[0])), 6), ca);
+                const uint8x8_t x = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(a), t.val[3])));
+                t.val[3] = vrshrn_n_u16(vmull_u8(x, ctx->kAv[2]), 8);
+            }
+            mk[lv[i]] = vand_u8(mk[lv[i]], vcge_u8(t.val[3], lim));
+            vst4_u8((uint8_t *)(tx + 8 * i), t);
+        }
+    }
+}
+
+#define RB_T0ASH                                                                                                 \
+    "vmull.u8 q10, d31, d23\n\t"                                                                                 \
+    "vrshrn.i16 d11, q10, #8\n\t"
+
 /* como rec_run, para os transparentes (REC_B_*) */
 static inline __attribute__((always_inline)) void rec_runb(const SpanCtx *sc, int xc, int n, const uint8_t *lv, const uint8x8_t *mk,
                                                            const uint32_t *tx, const uint32_t *tx1, const int kk, const int fog0) {
@@ -3908,7 +4002,15 @@ static inline __attribute__((always_inline)) void rec_runb(const SpanCtx *sc, in
         }
         return;
     }
-    if (kk) {
+    if (kk && f->rec == REC_B_PRE) {
+        if (f->cle) {
+            RB_GO(RA_TEX1, RB_MK, RB_CP, RB_T0A, "", "", "");
+        } else {
+            RB_GO(RA_TEX1, RB_MK, RB_CP, RB_T0A, "", RB_BEM, RB_BE);
+        }
+        return;
+    }
+    if (kk && f->rec == REC_B_KK) {
         ctx->rk.dth = ctx->rk.alfa;
         if (f->kAcls == KA_T0A_K) {
             if (f->cle) {
@@ -3949,6 +4051,14 @@ static inline __attribute__((always_inline)) void rec_runb(const SpanCtx *sc, in
                 alfa[i] = R[f->fcc[3]];
             }
         }
+    }
+    if (kk && f->recA == RALFA_T0A_SH) {
+        if (f->cle) {
+            RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0ASH, RB_NOFOG, "", "");
+        } else {
+            RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0ASH, RB_NOFOG, RB_BEM, RB_BE);
+        }
+        return;
     }
     if (f->rec == REC_B_KK_N) {
         ctx->rl.r[0] = vreinterpret_u8_u32(vget_low_u32(ctx->rk.base));
@@ -4024,6 +4134,29 @@ static inline __attribute__((always_inline)) void rec_runt(const SpanCtx *sc, in
             }
         }
         vst1q_u8(c, vreinterpretq_u8_u16(v));
+    }
+}
+
+static inline __attribute__((always_inline)) void rec_runk(const SpanCtx *sc, int xc, int n, const uint8_t *lv, const uint8x8_t *mk) {
+    const FastCtx *const ctx = sc->ctx;
+    uint8_t *const c0 = sc->crow + (size_t)xc * 2u;
+    uint16x8_t v = vshll_n_u8(ctx->kk[0][0], 8);
+    int i;
+    v = vsriq_n_u16(v, vshll_n_u8(ctx->kk[0][1], 8), 5);
+    v = vsriq_n_u16(v, vshll_n_u8(ctx->kk[0][2], 8), 10);
+    v = vorrq_u16(v, vdupq_n_u16(1));
+    if (!sc->f->cle) {
+        v = vreinterpretq_u16_u8(vrev16q_u8(vreinterpretq_u8_u16(v)));
+    }
+    for (i = 0; i < n; i++) {
+        const int g = lv[i];
+        uint8_t *const c = c0 + 16 * g;
+        const uint32_t *const m = (const uint32_t *)&mk[g];
+        uint16x8_t w = v;
+        if ((m[0] & m[1]) != 0xFFFFFFFFu) {
+            w = vbslq_u16(vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(mk[g]))), v, vreinterpretq_u16_u8(vld1q_u8(c)));
+        }
+        vst1q_u8(c, vreinterpretq_u8_u16(w));
     }
 }
 
@@ -4177,6 +4310,9 @@ static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const G
                 }
                 ctx->recNo = vget_lane_u8(ge, 0) == 0;
                 ctx->rl.r[7] = f->kAcls == KA_T0A_K ? ctx->kAv[0] : vdup_n_u8(0);
+            } else if (f->rec == REC_K) {
+                const uint8x8_t a = f->kAcls == KA_K ? ctx->kA : R[f->fcc[3]];
+                ctx->recNo = f->ac == 1 && vget_lane_u8(vcge_u8(a, vdup_n_u8(f->blendc[3])), 0) == 0;
             } else if (f->rec == REC_B_K) {
                 const uint8x8_t a = f->kAcls == KA_K ? ctx->kA : R[f->fcc[3]];
                 ctx->rl.r[4] = vmvn_u8(a);
@@ -4411,7 +4547,10 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
             if (nr > 0) {
                 ctx->mR += (uint32_t)nr;
-                rec_runb(sc, xc, nr, live, mk, txb[0], txb[1], GS == BLM_GERAL * 2 + 1, fog0);
+                if (f->recP) {
+                    rec_pre(ctx, f, nr, live, mk, txb[0], txb[1]);
+                }
+                rec_runb(sc, xc, nr, live, mk, txb[0], txb[1], GS == BLM_GERAL * 2 + 1, fog0 || GS == BLM_GERAL * 2 + 1);
             }
             if (nr == nl) {
                 continue;
@@ -4425,19 +4564,24 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             }
             nl = 1;
         }
-        if (GS == BLM_COR * 2 && f->rec == REC_T0 && gx_rec && !sc->zw && !sc->covW) {
+        if (GS == BLM_COR * 2 && (f->rec == REC_T0 || f->rec == REC_K) && gx_rec && !ctx->recNo && !sc->zw && !sc->covW) {
             const int g = live[nl - 1];
             const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
             if (nr > 0) {
                 ctx->mR += (uint32_t)nr;
-                rec_runt(sc, xc, nr, live, mk, txb[0]);
+                if (f->rec == REC_K) {
+                    rec_runk(sc, xc, nr, live, mk);
+                } else {
+                    rec_runt(sc, xc, nr, live, mk, useT0 ? txb[0] : txb[1]);
+                }
             }
             if (nr == nl) {
                 continue;
             }
             live[0] = (uint8_t)g;
-            if (nr > 0) {
-                memmove(txb[0], txb[0] + 8 * nr, 32);
+            if (nr > 0 && f->rec != REC_K) {
+                uint32_t *const tx = useT0 ? txb[0] : txb[1];
+                memmove(tx, tx + 8 * nr, 32);
             }
             nl = 1;
         }
