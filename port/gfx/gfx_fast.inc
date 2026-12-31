@@ -198,9 +198,10 @@ typedef struct {
         int32x4_t step;     /* o que a luz anda de um grupo para o seguinte */
         uint8x8_t k[3];     /* constante do material */
         uint8x8_t dth;      /* pontilhado */
-        uint8x8_t fog[3], pad;
+        uint8x8_t fog[3], alfa; /* (alfa constante dos transparentes) */
         int16x8_t shO[4];
     } __attribute__((aligned(16))) rk;
+    int recNo;              /* 1 = as constantes do material nao servem para a receita (REC_B_KK com K0 < K1) */
     uint8_t recCv[72];      /* mascara de mentira, para o trecho que nao marca a cobertura */
 #endif
     int covW, covR; /* fundo adiado: marcar os pixels escritos / desenhar so onde nada escreveu */
@@ -2272,7 +2273,9 @@ enum {
 /* de onde vem cada entrada de um kernel: cor (3 canais) da textura 0/1 ou do sombreamento, constante
  * (3 canais ou um so), ou um alfa por pixel (textura 0/1, sombreamento) usado nos 3 canais */
 enum { KS_T0, KS_T1, KS_SH, KS_K3, KS_K1, KS_T0A, KS_T1A, KS_SHA, KS_BAD };
-enum { REC_NENHUMA, REC_T0_SH_K, REC_T0_SH_KA, REC_LERP_SH }; /* receitas (rec_run): textura * luz * constante, a mesma com
+enum { REC_NENHUMA, REC_T0_SH_K, REC_T0_SH_KA, REC_LERP_SH, REC_T0_SH,
+       /* transparentes (lote 307): com neblina, vezes luz (a agua); e sem luz, (K0 - K1) * textura + K3 (brilhos) */
+       REC_B_SH, REC_B_SH_K, REC_B_KK }; /* receitas (rec_run): textura * luz * constante, a mesma com
                                                                 * recorte pelo alfa da textura, mistura de 2 texturas * luz */
 enum { KA_R, KA_T0A, KA_K, KA_T0A_K, KA_TT_K }; /* KA_R: o alfa sai de R[fcc[3]] (interpretador ou constante ja em R)
                                                  * KA_T0A_K: T0.a * k; KA_TT_K: ((T1.a - k) * k + T0.a) * k */
@@ -2602,6 +2605,45 @@ static void fused_memo_put(const FastProg *f) {
     m->valid = 1;
 }
 
+/* o alfa do combinador sai so de constantes (primitiva, ambiente, 1): um valor para o material todo */
+static int rec_const(int v) {
+    return (v >= V_PRIM && v < V_PRIM + 4) || (v >= V_ENV && v < V_ENV + 4) || (v >= V_LODF && v <= V_ZERO);
+}
+static int rec_alfa_const(const FastProg *f) {
+    int k, j, d, ok;
+    if (f->kAcls == KA_K) {
+        return 1;
+    }
+    if (f->kAcls != KA_R) {
+        return 0;
+    }
+    for (k = 0; k < f->nfopsA; k++) {
+        const int kind = f->fopsA[k][0];
+        /* (tipo 0 le d; 1 le a e c; 2 le os quatro) */
+        for (j = 2; j < 6; j++) {
+            if (kind > 2) {
+                return 0;
+            }
+            if ((kind == 0 && j != 5) || (kind == 1 && (j == 3 || j == 5)) || rec_const(f->fopsA[k][j])) {
+                continue;
+            }
+            for (d = 0, ok = 0; d < k; d++) {
+                ok |= f->fopsA[d][1] == f->fopsA[k][j]; /* (resultado de uma conta anterior, que ja e constante) */
+            }
+            if (!ok) {
+                return 0;
+            }
+        }
+    }
+    if (rec_const(f->fcc[3])) {
+        return 1;
+    }
+    for (d = 0, ok = 0; d < f->nfopsA; d++) {
+        ok |= f->fopsA[d][1] == f->fcc[3];
+    }
+    return ok;
+}
+
 static void fused_check(FastProg *f) {
     int ok = 0;
     f->kern = KERN_GEN;
@@ -2789,6 +2831,18 @@ static void fused_check(FastProg *f) {
             f->rec = !f->cvgXAlpha ? REC_T0_SH_K : f->kAcls == KA_T0A ? REC_T0_SH_KA : REC_NENHUMA;
         } else if (f->kern == KERN_LERP_TT_SH && f->useT[1] && !f->cvgXAlpha) {
             f->rec = REC_LERP_SH;
+        } else if (f->kern == KERN_T0_SH && !f->useT[1] && !f->cvgXAlpha) {
+            f->rec = REC_T0_SH;
+        }
+    }
+    if (ok && f->needMem && !f->ac && !f->cvgXAlpha && !f->alphaCvgSel && !f->a0skip && !f->cdith && !f->zupd && f->useT[0] &&
+        !f->useT[1]) {
+        if (f->fblm == BLM_NEB_ALFA && (f->kern == KERN_T0_SH || f->kern == KERN_T0_SH_K) && f->fnsh && f->needShade[0] &&
+            f->needShade[1] && f->needShade[2] && f->needShade[3] && (f->kAcls == KA_T0A || rec_alfa_const(f))) {
+            f->rec = f->kern == KERN_T0_SH ? REC_B_SH : REC_B_SH_K;
+        } else if (f->fblm == BLM_GERAL && !f->cyc2 && f->forceBl && f->bl[0][0] == 0 && f->bl[0][1] == 0 && f->bl[0][2] == 1 &&
+                   f->bl[0][3] == 0 && f->kern == KERN_KK_T0 && (f->kAcls == KA_T0A || f->kAcls == KA_T0A_K)) {
+            f->rec = REC_B_KK;
         }
     }
 #endif
@@ -3625,6 +3679,159 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
                            "d11", "d12", "d13", "d14", "d15", "d16", "d17", "d18", "d19", "d20", "d21", "d22",    \
                            "d23", "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31")
 
+/* transparentes: cor em d28 (r), d30 (g), d20 (b), alfa em d11. (cor * a + tela * (255 - a)) / 255, como bl8. O 5551 sai
+ * direto dos bytes altos das contas (os de baixo sao trocados pelo canal seguinte); sem pontilhado e sem gravar z.
+ * Tela: x5 -> 8 bits com vsri (os 3 bits de cima repetidos embaixo) */
+#define RB_MK                                                                                                    \
+    "ldr %[t], [%[mk]]\n\t"                                                                                      \
+    "ldr %[u], [%[mk], #4]\n\t"                                                                                  \
+    "and %[t], %[t], %[u]\n\t"
+#define RB_KK                                                                                                    \
+    "vmull.u8 q10, d28, d4\n\t"                                                                                  \
+    "vmull.u8 q11, d29, d5\n\t"                                                                                  \
+    "vmull.u8 q12, d30, d6\n\t"                                                                                  \
+    "vrshrn.i16 d28, q10, #8\n\t"                                                                                \
+    "vrshrn.i16 d30, q11, #8\n\t"                                                                                \
+    "vrshrn.i16 d20, q12, #8\n\t"                                                                                \
+    "vqadd.u8 d28, d28, d8\n\t"                                                                                  \
+    "vqadd.u8 d30, d30, d9\n\t"                                                                                  \
+    "vqadd.u8 d20, d20, d10\n\t"
+#define RB_BLEND(SWAP)                                                                                           \
+    "vld1.8 {d22-d23}, [%[c]]\n\t" SWAP                                                                          \
+    "vmvn d27, d11\n\t"                                                                                          \
+    "vshrn.i16 d24, q11, #8\n\t"                                                                                 \
+    "vshrn.i16 d25, q11, #3\n\t"                                                                                 \
+    "vshl.i16 q11, q11, #2\n\t"                                                                                  \
+    "vsri.8 d24, d24, #5\n\t"                                                                                    \
+    "vmovn.i16 d26, q11\n\t"                                                                                     \
+    "vsri.8 d25, d25, #5\n\t"                                                                                    \
+    "vmull.u8 q14, d28, d11\n\t"                                                                                 \
+    "vsri.8 d26, d26, #5\n\t"                                                                                    \
+    "vmull.u8 q15, d30, d11\n\t"                                                                                 \
+    "vmull.u8 q10, d20, d11\n\t"                                                                                 \
+    "vmlal.u8 q14, d24, d27\n\t"                                                                                 \
+    "vmlal.u8 q15, d25, d27\n\t"                                                                                 \
+    "vmlal.u8 q10, d26, d27\n\t"                                                                                 \
+    "vmov.i16 q12, #1\n\t"                                                                                       \
+    "vsra.u16 q14, q14, #8\n\t"                                                                                  \
+    "vsra.u16 q15, q15, #8\n\t"                                                                                  \
+    "vsra.u16 q10, q10, #8\n\t"                                                                                  \
+    "vadd.i16 q14, q14, q12\n\t"                                                                                 \
+    "vadd.i16 q15, q15, q12\n\t"                                                                                 \
+    "vadd.i16 q10, q10, q12\n\t"                                                                                 \
+    "vsri.16 q14, q15, #5\n\t"                                                                                   \
+    "vsri.16 q14, q10, #10\n\t"                                                                                  \
+    "vorr.i16 q14, #1\n\t"
+#define RB_BE "vrev16.8 q14, q14\n\t"
+#define RB_BEM "vrev16.8 q11, q11\n\t"
+#define RB_LOOP(TEX, SH, COL, ALFA, FOG, SWM, SWS)                                                               \
+    "vldmia %[t], {d0-d15}\n\t"                                                                                  \
+    "add %[t], %[t], #128\n\t"                                                                                   \
+    "vldmia %[t], {d16-d19}\n\t"                                                                                 \
+    "1:\n\t"                                                                                                     \
+    "ldrb %[t], [%[lv]], #1\n\t"                                                                                 \
+    "cmp %[gp], %[t]\n\t"                                                                                        \
+    "beq 3f\n"                                                                                                   \
+    "2:\n\t"                                                                                                     \
+    "vadd.i32 q0, q0, q1\n\t"                                                                                    \
+    "add %[gp], %[gp], #1\n\t"                                                                                   \
+    "add %[c], %[c], #16\n\t"                                                                                    \
+    "add %[mk], %[mk], #8\n\t"                                                                                   \
+    "cmp %[gp], %[t]\n\t"                                                                                        \
+    "bne 2b\n"                                                                                                   \
+    "3:\n\t" TEX SH ALFA COL FOG RB_BLEND(SWM) SWS                                                               \
+    "cmn %[t], #1\n\t"                                                                                           \
+    "bne 5f\n\t"                                                                                                 \
+    "vst1.8 {d28-d29}, [%[c]]\n\t"                                                                               \
+    "subs %[n], %[n], #1\n\t"                                                                                    \
+    "bne 1b\n\t"                                                                                                 \
+    "b 9f\n"                                                                                                     \
+    "5:\n\t"                                                                                                     \
+    "vld1.8 {d30}, [%[mk]]\n\t"                                                                                  \
+    "vld1.8 {d20-d21}, [%[c]]\n\t"                                                                               \
+    "vmovl.s8 q13, d30\n\t"                                                                                      \
+    "vbit q10, q14, q13\n\t"                                                                                     \
+    "vst1.8 {d20-d21}, [%[c]]\n\t"                                                                               \
+    "subs %[n], %[n], #1\n\t"                                                                                    \
+    "bne 1b\n"                                                                                                   \
+    "9:\n\t"
+#define RB_GO(...)                                                                                               \
+    __asm__ __volatile__(RB_LOOP(__VA_ARGS__)                                                                    \
+                         : [t] "+&r"(t), [u] "=&r"(u), [lv] "+&r"(lv), [n] "+&r"(n), [gp] "+&r"(gp), [c] "+&r"(c), \
+                           [mk] "+&r"(mp), [tx] "+&r"(tx)                                                        \
+                         :                                                                                       \
+                         : "cc", "memory", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10",     \
+                           "d11", "d12", "d13", "d14", "d15", "d16", "d17", "d18", "d19", "d20", "d21", "d22",    \
+                           "d23", "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31")
+#define RB_T0A "vmov d11, d31\n\t"
+#define RB_T0AK                                                                                                  \
+    "vmull.u8 q13, d31, d7\n\t"                                                                                  \
+    "vrshrn.i16 d11, q13, #8\n\t"
+
+/* como rec_run, para os transparentes (REC_B_*) */
+static inline __attribute__((always_inline)) void rec_runb(const SpanCtx *sc, int xc, int n, const uint8_t *lv, const uint8x8_t *mk,
+                                                           const uint32_t *tx, const int kk) {
+    FastCtx *const ctx = sc->ctx;
+    const FastProg *const f = sc->f;
+    const void *t = &ctx->rk;
+    uint32_t u, gp = 0;
+    uint8_t *c = sc->crow + (size_t)xc * 2u;
+    const uint8x8_t *mp = mk;
+    if (kk) {
+        ctx->rk.dth = ctx->rk.alfa;
+        if (f->kAcls == KA_T0A_K) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RB_MK, RB_KK, RB_T0AK, "", "", "");
+            } else {
+                RB_GO(RA_TEX1, RB_MK, RB_KK, RB_T0AK, "", RB_BEM, RB_BE);
+            }
+        } else {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RB_MK, RB_KK, RB_T0A, "", "", "");
+            } else {
+                RB_GO(RA_TEX1, RB_MK, RB_KK, RB_T0A, "", RB_BEM, RB_BE);
+            }
+        }
+        return;
+    }
+    {
+        uint32x4_t b = vaddq_u32(vld1q_u32(sc->base), vdupq_n_u32(0x8000u));
+        if (xc != sc->xs) {
+            b = vmlaq_n_u32(b, vld1q_u32((const uint32_t *)ctx->shD), (uint32_t)(xc - sc->xs));
+        }
+        ctx->rk.base = b;
+    }
+    if (f->rec == REC_B_SH) {
+        if (f->kAcls == KA_T0A) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0A, RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0A, RA_FOG, RB_BEM, RB_BE);
+            }
+        } else {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL, "", RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL, "", RA_FOG, RB_BEM, RB_BE);
+            }
+        }
+    } else {
+        if (f->kAcls == KA_T0A) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0A, RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0A, RA_FOG, RB_BEM, RB_BE);
+            }
+        } else {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, "", RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, "", RA_FOG, RB_BEM, RB_BE);
+            }
+        }
+    }
+}
+
 /* n grupos vivos (n > 0) do bloco que comeca em xc. fog = com neblina */
 static inline __attribute__((always_inline)) void rec_run(const SpanCtx *sc, int xc, int n, const uint8_t *lv, const uint8x8_t *mk,
                                                           const uint16x8_t *zn, const uint32_t *tx, const int fog) {
@@ -3648,6 +3855,8 @@ static inline __attribute__((always_inline)) void rec_run(const SpanCtx *sc, int
                 RA_GO(RA_TEX2, RA_SH0, RA_MUL, RA_PACK0(""), RA_FULL, "");
             } else if (rec == REC_T0_SH_K) {
                 RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K, RA_PACK0(""), RA_FULL, "");
+            } else if (rec == REC_T0_SH) {
+                RA_GO(RA_TEX1, RA_SH0, RA_MUL, RA_PACK0(""), RA_FULL, "");
             } else {
                 RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K "vmov.i8 d30, #0xE0\n\t" "vtst.8 d31, d31, d30\n\t", RA_PACK0(""), "",
                       "vand d30, d30, d31\n\t");
@@ -3657,6 +3866,8 @@ static inline __attribute__((always_inline)) void rec_run(const SpanCtx *sc, int
                 RA_GO(RA_TEX2, RA_SHF, RA_MUL, RA_FOG RA_PACKF(""), RA_FULL, "");
             } else if (rec == REC_T0_SH_K) {
                 RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RA_FOG RA_PACKF(""), RA_FULL, "");
+            } else if (rec == REC_T0_SH) {
+                RA_GO(RA_TEX1, RA_SHF, RA_MUL, RA_FOG RA_PACKF(""), RA_FULL, "");
             } else {
                 RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K "vmov.i8 d27, #0xE0\n\t" "vtst.8 d27, d31, d27\n\t", RA_FOG RA_PACKF(""), "",
                       "vand d30, d30, d27\n\t");
@@ -3668,6 +3879,8 @@ static inline __attribute__((always_inline)) void rec_run(const SpanCtx *sc, int
                 RA_GO(RA_TEX2, RA_SH0, RA_MUL, RA_PACK0(RA_BE), RA_FULL, "");
             } else if (rec == REC_T0_SH_K) {
                 RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K, RA_PACK0(RA_BE), RA_FULL, "");
+            } else if (rec == REC_T0_SH) {
+                RA_GO(RA_TEX1, RA_SH0, RA_MUL, RA_PACK0(RA_BE), RA_FULL, "");
             } else {
                 RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K "vmov.i8 d30, #0xE0\n\t" "vtst.8 d31, d31, d30\n\t", RA_PACK0(RA_BE), "",
                       "vand d30, d30, d31\n\t");
@@ -3677,6 +3890,8 @@ static inline __attribute__((always_inline)) void rec_run(const SpanCtx *sc, int
                 RA_GO(RA_TEX2, RA_SHF, RA_MUL, RA_FOG RA_PACKF(RA_BE), RA_FULL, "");
             } else if (rec == REC_T0_SH_K) {
                 RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RA_FOG RA_PACKF(RA_BE), RA_FULL, "");
+            } else if (rec == REC_T0_SH) {
+                RA_GO(RA_TEX1, RA_SHF, RA_MUL, RA_FOG RA_PACKF(RA_BE), RA_FULL, "");
             } else {
                 RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K "vmov.i8 d27, #0xE0\n\t" "vtst.8 d27, d31, d27\n\t", RA_FOG RA_PACKF(RA_BE), "",
                       "vand d30, d30, d27\n\t");
@@ -3735,14 +3950,31 @@ static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const G
                 ctx->kAv[2] = R[f->kAi[2]];
             }
         }
+        ctx->recNo = 0;
         if (f->rec) {
+            const int ik = f->rec == REC_LERP_SH ? 2 : 4;
             #pragma GCC unroll 4
             for (k = 0; k < 3; k++) {
-                ctx->rk.k[k] = f->rec == REC_T0_SH_K ? ctx->kk[4][k] : f->rec == REC_T0_SH_KA ? ctx->kk[4][k] : ctx->kk[2][0];
+                ctx->rk.k[k] = ctx->kk[ik][ik == 2 ? 0 : k];
                 ctx->rk.fog[k] = ctx->fogc[k];
             }
             if (f->rec == REC_LERP_SH) {
                 ctx->rk.k[1] = vmvn_u8(ctx->rk.k[0]);
+            } else if (f->rec == REC_B_KK) {
+                uint8x8_t ge = vdup_n_u8(255);
+                #pragma GCC unroll 4
+                for (k = 0; k < 3; k++) {
+                    ge = vand_u8(ge, vcge_u8(ctx->kk[0][k], ctx->kk[1][k]));
+                    ctx->rk.k[k] = vsub_u8(ctx->kk[0][k], ctx->kk[1][k]);
+                    ctx->rk.fog[k] = ctx->kk[3][k];
+                }
+                ctx->recNo = vget_lane_u8(ge, 0) == 0;
+                ctx->rk.alfa = f->kAcls == KA_T0A_K ? ctx->kAv[0] : vdup_n_u8(0);
+            } else if (f->rec >= REC_B_SH) {
+                if (f->nfopsA) {
+                    fused_ops_run(R, (const FusedOp *)f->fopsA, f->nfopsA); /* (so constantes: vale para o material todo) */
+                }
+                ctx->rk.alfa = f->kAcls == KA_K ? ctx->kA : R[f->fcc[3]];
             }
         }
         ctx->rProg = f;
@@ -3954,7 +4186,23 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             }
         }
         /* --- 3. o resto, grupo a grupo --- */
-        if (((GS >> 1) == BLM_COR || (GS >> 1) == BLM_NEBLINA) && !(GS & 1) && f->rec && gx_rec && sc->zw) {
+        if ((GS == BLM_NEB_ALFA * 2 + 1 || GS == BLM_GERAL * 2 + 1) && f->rec >= REC_B_SH && gx_rec && !ctx->recNo && !sc->zw) {
+            const int g = live[nl - 1];
+            const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
+            if (nr > 0) {
+                ctx->mR += (uint32_t)nr;
+                rec_runb(sc, xc, nr, live, mk, txb[0], GS == BLM_GERAL * 2 + 1);
+            }
+            if (nr == nl) {
+                continue;
+            }
+            live[0] = (uint8_t)g; /* (so este grupo, pelo caminho geral) */
+            if (nr > 0) {
+                memmove(txb[0], txb[0] + 8 * nr, 32);
+            }
+            nl = 1;
+        }
+        if (((GS >> 1) == BLM_COR || (GS >> 1) == BLM_NEBLINA) && !(GS & 1) && f->rec && f->rec < REC_B_SH && gx_rec && sc->zw) {
             /* (o grupo que passaria do fim da linha da tela, se houver, fica para o caminho geral) */
             const int g = live[nl - 1];
             const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
