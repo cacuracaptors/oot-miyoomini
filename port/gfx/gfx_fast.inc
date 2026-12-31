@@ -4389,6 +4389,7 @@ static void span_fast_body(const GxPrim *p, const FastProg *f, FastCtx *ctx, int
  * alternadas); como cada linha e desenhada na mesma ordem da fila, o resultado e identico ao de 1 thread.
  */
 #include <pthread.h>
+#include <sys/mman.h>
 #include <time.h>
 #ifdef __linux__
 #include <sys/resource.h>
@@ -4437,7 +4438,17 @@ typedef struct {
  * primitivas (nada pode mudar de lugar na memoria). Cheia -> desenha a fila e recomeca. */
 #define JOB_CAP 4096
 #define PROG_CAP 1024
-static GxJob g_jobs[JOB_CAP];
+/* fora dos dados do executavel (lote 305): o executavel tem de acabar antes de 0x81000000 e o codigo cresceu; paginas so
+ * ocupam memoria quando usadas, como antes */
+static GxJob *g_jobs;
+static __attribute__((constructor)) void jobs_alloc(void) {
+    void *m = mmap(NULL, sizeof(GxJob) * JOB_CAP, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        fprintf(stderr, "sem memoria para a fila do desenho\n");
+        abort();
+    }
+    g_jobs = (GxJob *)m;
+}
 static int g_nJobs;
 static FastProg g_progs[PROG_CAP];
 static int g_nProgs;
