@@ -2292,8 +2292,10 @@ enum {
  * (3 canais ou um so), ou um alfa por pixel (textura 0/1, sombreamento) usado nos 3 canais */
 enum { KS_T0, KS_T1, KS_SH, KS_K3, KS_K1, KS_T0A, KS_T1A, KS_SHA, KS_BAD };
 enum { REC_NENHUMA, REC_T0_SH_K, REC_T0_SH_KA, REC_LERP_SH, REC_T0_SH,
+       REC_T0, /* so a textura, opaca, sem gravar profundidade: o ceu */
        /* transparentes (lote 307): com neblina, vezes luz (a agua); e sem luz, (K0 - K1) * textura + K3 (brilhos) */
        REC_B_SH, REC_B_SH_K, REC_B_KK,
+       REC_B_KK_N, /* REC_B_KK com neblina: o fogo das bruxas, na abertura (8,6 telas de transparencia) */
        REC_B_T_K, /* textura * constante, com neblina: a agua do Dominio Zora */
        REC_B_K }; /* cor lisa translucida, sem textura: os claroes e escurecimentos de tela inteira (lote 308) */
 enum { RALFA_CONST, RALFA_T0A, RALFA_T0A_K, RALFA_CONTA }; /* de onde vem o alfa dos REC_B_SH*: a conta (com T0.a e T1.a) e feita
@@ -2860,6 +2862,10 @@ static void fused_check(FastProg *f) {
             f->rec = REC_T0_SH;
         }
     }
+    if (ok && f->fblm == BLM_COR && !f->needMem && !f->ac && !f->cvgXAlpha && !f->zupd && f->useT[0] && !f->useT[1] &&
+        f->kern == KERN_GEN && f->nfops == 0 && f->fcc[0] == V_T0 && f->fcc[1] == V_T0 + 1 && f->fcc[2] == V_T0 + 2) {
+        f->rec = REC_T0;
+    }
     if (ok && f->needMem && !f->cvgXAlpha && !f->alphaCvgSel && !f->a0skip && !f->cdith && !f->zupd) {
         const int mistura = f->fblm == BLM_GERAL && !f->cyc2 && f->forceBl && f->bl[0][0] == 0 && f->bl[0][1] == 0 &&
                             f->bl[0][2] == 1 && f->bl[0][3] == 0;
@@ -2867,6 +2873,10 @@ static void fused_check(FastProg *f) {
             f->needShade[0] && f->needShade[1] && f->needShade[2] && f->needShade[3] && rec_alfa(f, 1)) {
             f->recA = f->kAcls == KA_T0A ? RALFA_T0A : f->kAcls == KA_T0A_K ? RALFA_T0A_K : rec_alfa(f, 0) ? RALFA_CONST : RALFA_CONTA;
             f->rec = f->kern == KERN_T0_SH ? REC_B_SH : REC_B_SH_K;
+        } else if (f->fblm == BLM_NEB_ALFA && !f->ac && f->useT[0] && f->kern == KERN_KK_T0 && f->fnsh && f->needShade[3] &&
+                   (f->kAcls == KA_T0A || f->kAcls == KA_T0A_K)) {
+            f->recA = f->kAcls == KA_T0A ? RALFA_T0A : RALFA_T0A_K;
+            f->rec = REC_B_KK_N;
         } else if (f->fblm == BLM_NEB_ALFA && !f->ac && f->useT[0] && f->kern == KERN_T0_K && f->fnsh && f->needShade[3] &&
                    rec_alfa(f, 1)) {
             f->recA = f->kAcls == KA_T0A ? RALFA_T0A : f->kAcls == KA_T0A_K ? RALFA_T0A_K : rec_alfa(f, 0) ? RALFA_CONST : RALFA_CONTA;
@@ -3736,6 +3746,21 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "vrshrn.i16 d20, q10, #8\n\t"                                                                                \
     "vrshrn.i16 d24, q12, #8\n\t"                                                                                \
     "vrshrn.i16 d26, q13, #8\n\t"
+#define RB_KKN                                                                                                   \
+    "vmull.u8 q10, d28, d4\n\t"                                                                                  \
+    "vmull.u8 q12, d29, d5\n\t"                                                                                  \
+    "vmull.u8 q13, d30, d6\n\t"                                                                                  \
+    "vrshrn.i16 d20, q10, #8\n\t"                                                                                \
+    "vrshrn.i16 d24, q12, #8\n\t"                                                                                \
+    "vrshrn.i16 d26, q13, #8\n\t"                                                                                \
+    "vqadd.u8 d20, d20, d12\n\t"                                                                                 \
+    "vqadd.u8 d24, d24, d13\n\t"                                                                                 \
+    "vqadd.u8 d26, d26, d14\n\t"
+/* neblina zero na linha: a conta dela devolve a propria cor (so troca de registradores) */
+#define RB_NOFOG                                                                                                 \
+    "vmov d28, d20\n\t"                                                                                          \
+    "vmov d30, d24\n\t"                                                                                          \
+    "vmov d20, d26\n\t"
 #define RB_KK                                                                                                    \
     "vmull.u8 q10, d28, d4\n\t"                                                                                  \
     "vmull.u8 q11, d29, d5\n\t"                                                                                  \
@@ -3839,6 +3864,23 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
                          : "cc", "memory", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10",     \
                            "d11", "d12", "d13", "d14", "d15", "d16", "d17", "d18", "d19", "d20", "d21", "d22",    \
                            "d23", "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31")
+/* as 4 formas de cada receita: com ou sem neblina na linha (sem: SHN no lugar de SHF), cor na ordem do processador ou do N64 */
+#define RB_VAR(SHF, SHN, COL, ALFA)                                                                              \
+    do {                                                                                                         \
+        if (f->cle) {                                                                                            \
+            if (fog0) {                                                                                          \
+                RB_GO(RA_TEX1, SHN, COL, ALFA, RB_NOFOG, "", "");                                                \
+            } else {                                                                                             \
+                RB_GO(RA_TEX1, SHF, COL, ALFA, RA_FOG, "", "");                                                  \
+            }                                                                                                    \
+        } else {                                                                                                 \
+            if (fog0) {                                                                                          \
+                RB_GO(RA_TEX1, SHN, COL, ALFA, RB_NOFOG, RB_BEM, RB_BE);                                         \
+            } else {                                                                                             \
+                RB_GO(RA_TEX1, SHF, COL, ALFA, RA_FOG, RB_BEM, RB_BE);                                           \
+            }                                                                                                    \
+        }                                                                                                        \
+    } while (0)
 #define RB_T0A "vmov d11, d31\n\t"
 #define RB_AMEM "vld1.8 {d11}, [%[al]]!\n\t"
 /* (q10: o unico livre depois da luz) */
@@ -3848,7 +3890,7 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
 
 /* como rec_run, para os transparentes (REC_B_*) */
 static inline __attribute__((always_inline)) void rec_runb(const SpanCtx *sc, int xc, int n, const uint8_t *lv, const uint8x8_t *mk,
-                                                           const uint32_t *tx, const uint32_t *tx1, const int kk) {
+                                                           const uint32_t *tx, const uint32_t *tx1, const int kk, const int fog0) {
     FastCtx *const ctx = sc->ctx;
     const FastProg *const f = sc->f;
     const void *t = &ctx->rk;
@@ -3908,88 +3950,84 @@ static inline __attribute__((always_inline)) void rec_runb(const SpanCtx *sc, in
             }
         }
     }
+    if (f->rec == REC_B_KK_N) {
+        ctx->rl.r[0] = vreinterpret_u8_u32(vget_low_u32(ctx->rk.base));
+        ctx->rl.r[1] = vreinterpret_u8_u32(vget_high_u32(ctx->rk.base));
+        ctx->rl.r[2] = vreinterpret_u8_s32(vget_low_s32(ctx->rk.step));
+        ctx->rl.r[3] = vreinterpret_u8_s32(vget_high_s32(ctx->rk.step));
+        ctx->rl.r[18] = vreinterpret_u8_s16(vget_low_s16(ctx->rk.shO[3]));
+        ctx->rl.r[19] = vreinterpret_u8_s16(vget_high_s16(ctx->rk.shO[3]));
+        t = &ctx->rl;
+        if (f->recA == RALFA_T0A_K) {
+            RB_VAR(RB_SHA, RB_MK, RB_KKN, RB_T0AK);
+        } else {
+            RB_VAR(RB_SHA, RB_MK, RB_KKN, RB_T0A);
+        }
+        return;
+    }
     if (f->rec == REC_B_T_K) {
         if (f->recA == RALFA_T0A) {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_T0A, RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_T0A, RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RB_SHA, RB_MK, RB_TK, RB_T0A);
         } else if (f->recA == RALFA_T0A_K) {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_T0AK, RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_T0AK, RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RB_SHA, RB_MK, RB_TK, RB_T0AK);
         } else if (f->recA == RALFA_CONTA) {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_AMEM, RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_AMEM, RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RB_SHA, RB_MK, RB_TK, RB_AMEM);
         } else {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RB_SHA, RB_TK, "", RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RB_SHA, RB_TK, "", RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RB_SHA, RB_MK, RB_TK, "");
         }
     } else if (f->rec == REC_B_SH) {
         if (f->recA == RALFA_T0A) {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0A, RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0A, RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RA_SHF, RA_SH0, RA_MUL, RB_T0A);
         } else if (f->recA == RALFA_T0A_K) {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0AK, RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0AK, RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RA_SHF, RA_SH0, RA_MUL, RB_T0AK);
         } else if (f->recA == RALFA_CONTA) {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_AMEM, RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_AMEM, RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RA_SHF, RA_SH0, RA_MUL, RB_AMEM);
         } else {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL, "", RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL, "", RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RA_SHF, RA_SH0, RA_MUL, "");
         }
     } else {
         if (f->recA == RALFA_T0A) {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0A, RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0A, RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RA_SHF, RA_SH0, RA_MUL RA_K, RB_T0A);
         } else if (f->recA == RALFA_T0A_K) {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0AK, RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0AK, RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RA_SHF, RA_SH0, RA_MUL RA_K, RB_T0AK);
         } else if (f->recA == RALFA_CONTA) {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_AMEM, RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_AMEM, RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RA_SHF, RA_SH0, RA_MUL RA_K, RB_AMEM);
         } else {
-            if (f->cle) {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, "", RA_FOG, "", "");
-            } else {
-                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, "", RA_FOG, RB_BEM, RB_BE);
-            }
+            RB_VAR(RA_SHF, RA_SH0, RA_MUL RA_K, "");
         }
     }
 }
 
 /* n grupos vivos (n > 0) do bloco que comeca em xc. fog = com neblina */
+static inline __attribute__((always_inline)) void rec_runt(const SpanCtx *sc, int xc, int n, const uint8_t *lv, const uint8x8_t *mk,
+                                                           const uint32_t *tx) {
+    /* o ceu: textura, pontilhado e 5551 (so cor) */
+    const uint8x8_t dth = sc->dth;
+    uint8_t *const c0 = sc->crow + (size_t)xc * 2u;
+    const int cle = sc->f->cle;
+    int i;
+    for (i = 0; i < n; i++) {
+        const int g = lv[i];
+        uint8_t *const c = c0 + 16 * g;
+        const uint8x8x4_t t = vld4_u8((const uint8_t *)(tx + 8 * i));
+        uint16x8_t v = vshll_n_u8(vqadd_u8(t.val[0], dth), 8);
+        v = vsriq_n_u16(v, vshll_n_u8(vqadd_u8(t.val[1], dth), 8), 5);
+        v = vsriq_n_u16(v, vshll_n_u8(vqadd_u8(t.val[2], dth), 8), 10);
+        v = vorrq_u16(v, vdupq_n_u16(1));
+        if (!cle) {
+            v = vreinterpretq_u16_u8(vrev16q_u8(vreinterpretq_u8_u16(v)));
+        }
+        {
+            const uint32_t *const m = (const uint32_t *)&mk[g];
+            if ((m[0] & m[1]) != 0xFFFFFFFFu) {
+                v = vbslq_u16(vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(mk[g]))), v, vreinterpretq_u16_u8(vld1q_u8(c)));
+            }
+        }
+        vst1q_u8(c, vreinterpretq_u8_u16(v));
+    }
+}
+
+/* n grupos vivos: ver RA_LOOP */
 static inline __attribute__((always_inline)) void rec_run(const SpanCtx *sc, int xc, int n, const uint8_t *lv, const uint8x8_t *mk,
                                                           const uint16x8_t *zn, const uint32_t *tx, const int fog) {
     FastCtx *const ctx = sc->ctx;
@@ -4127,6 +4165,18 @@ static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const G
                 }
                 ctx->recNo = vget_lane_u8(ge, 0) == 0;
                 ctx->rk.alfa = f->kAcls == KA_T0A_K ? ctx->kAv[0] : vdup_n_u8(0);
+            } else if (f->rec == REC_B_KK_N) {
+                /* d4-d6 = K0 - K1, d7 = k do alfa, d8-d10 = neblina, d12-d14 = K3 (luz e alfa constante: em rec_runb) */
+                uint8x8_t ge = vdup_n_u8(255);
+                #pragma GCC unroll 4
+                for (k = 0; k < 3; k++) {
+                    ge = vand_u8(ge, vcge_u8(ctx->kk[0][k], ctx->kk[1][k]));
+                    ctx->rl.r[4 + k] = vsub_u8(ctx->kk[0][k], ctx->kk[1][k]);
+                    ctx->rl.r[8 + k] = ctx->fogc[k];
+                    ctx->rl.r[12 + k] = ctx->kk[3][k];
+                }
+                ctx->recNo = vget_lane_u8(ge, 0) == 0;
+                ctx->rl.r[7] = f->kAcls == KA_T0A_K ? ctx->kAv[0] : vdup_n_u8(0);
             } else if (f->rec == REC_B_K) {
                 const uint8x8_t a = f->kAcls == KA_K ? ctx->kA : R[f->fcc[3]];
                 ctx->rl.r[4] = vmvn_u8(a);
@@ -4361,7 +4411,7 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
             if (nr > 0) {
                 ctx->mR += (uint32_t)nr;
-                rec_runb(sc, xc, nr, live, mk, txb[0], txb[1], GS == BLM_GERAL * 2 + 1);
+                rec_runb(sc, xc, nr, live, mk, txb[0], txb[1], GS == BLM_GERAL * 2 + 1, fog0);
             }
             if (nr == nl) {
                 continue;
@@ -4375,7 +4425,23 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             }
             nl = 1;
         }
-        if (((GS >> 1) == BLM_COR || (GS >> 1) == BLM_NEBLINA) && !(GS & 1) && f->rec && f->rec < REC_B_SH && gx_rec && sc->zw) {
+        if (GS == BLM_COR * 2 && f->rec == REC_T0 && gx_rec && !sc->zw && !sc->covW) {
+            const int g = live[nl - 1];
+            const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
+            if (nr > 0) {
+                ctx->mR += (uint32_t)nr;
+                rec_runt(sc, xc, nr, live, mk, txb[0]);
+            }
+            if (nr == nl) {
+                continue;
+            }
+            live[0] = (uint8_t)g;
+            if (nr > 0) {
+                memmove(txb[0], txb[0] + 8 * nr, 32);
+            }
+            nl = 1;
+        }
+        if (((GS >> 1) == BLM_COR || (GS >> 1) == BLM_NEBLINA) && !(GS & 1) && f->rec && f->rec < REC_T0 && gx_rec && sc->zw) {
             /* (o grupo que passaria do fim da linha da tela, se houver, fica para o caminho geral) */
             const int g = live[nl - 1];
             const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
@@ -4436,7 +4502,7 @@ static inline __attribute__((always_inline)) void tri_fused_tpl(const GxPrim *p,
                                                                 const int GS) {
     SpanCtx sc;
     const int crop = f->crop && !ctx->covW && !ctx->covR;
-    const int fogt = (GS >> 1) == BLM_NEBLINA && gx_fog_skip;
+    const int fogt = ((GS >> 1) == BLM_NEBLINA || (GS == BLM_NEB_ALFA * 2 + 1 && f->rec >= REC_B_SH)) && gx_fog_skip;
     int y = g->ys, zsel;
     const int ye = g->ye;
     while (y <= ye && !row_mine_t(own, y, band, nb)) { /* (triangulo so da outra thread: sai sem montar nada) */
