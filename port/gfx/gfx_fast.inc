@@ -53,6 +53,7 @@ int gx_spanspec = 1;
  * neblina, e 0 nos dois pontas e varia em linha reta) vai pelo blender sem neblina: (neblina * 0 + cor * 255) / 255 e
  * exatamente a cor, entao a imagem e a mesma, sem as contas da mistura. A maior parte do que esta perto da camera. */
 int gx_fog_skip = 1;
+int gx_rec = 1; /* lote 306: materiais comuns em assembly (opcao material_paths; replay --sem-receita) */
 int gx_tri_whole = 1; /* lote 305: desenha o triangulo inteiro numa chamada (opcao whole_triangle; replay --sem-inteiro) */
 /* 1 = mistura do combinador com multiplicador constante 255 vira so o 1o termo (ver fast_build; no maximo 1/255) */
 int gx_cc_aprox = 1;
@@ -139,6 +140,7 @@ typedef struct {
     int fnsh;
     uint32_t fzero;             /* entradas de R que ficam zeradas */
     int fblm;                   /* forma do blender (BLM_*) */
+    int rec;                    /* receita em assembly (REC_*, ver rec_run); 0 = caminho geral */
     /* 1 = a ultima mistura e (cor * a + memoria * (1 - a)) com o alfa da entrada, sem pontilhado nem gravar z: onde o
      * alfa e 0 o pixel fica exatamente como estava, entao ele sai da mascara (sem misturar nem gravar). As partes
      * vazias das texturas transparentes (fumaca, fogo, halos, brilhos) */
@@ -190,6 +192,16 @@ typedef struct {
     uint8x8_t kA, kAv[3];
     const void *rProg;
     uint32_t rGen;
+    /* receita (rec_run): a ordem e a dos registradores d0..d19 */
+    struct {
+        uint32x4_t base;    /* luz do 1o pixel do bloco (+ 0x8000) */
+        int32x4_t step;     /* o que a luz anda de um grupo para o seguinte */
+        uint8x8_t k[3];     /* constante do material */
+        uint8x8_t dth;      /* pontilhado */
+        uint8x8_t fog[3], pad;
+        int16x8_t shO[4];
+    } __attribute__((aligned(16))) rk;
+    uint8_t recCv[72];      /* mascara de mentira, para o trecho que nao marca a cobertura */
 #endif
     int covW, covR; /* fundo adiado: marcar os pixels escritos / desenhar so onde nada escreveu */
     int hdF;        /* trabalho com a textura nova ampliada: usa a versao com filtro (tF/sampnF) */
@@ -2257,6 +2269,8 @@ enum {
 /* de onde vem cada entrada de um kernel: cor (3 canais) da textura 0/1 ou do sombreamento, constante
  * (3 canais ou um so), ou um alfa por pixel (textura 0/1, sombreamento) usado nos 3 canais */
 enum { KS_T0, KS_T1, KS_SH, KS_K3, KS_K1, KS_T0A, KS_T1A, KS_SHA, KS_BAD };
+enum { REC_NENHUMA, REC_T0_SH_K, REC_T0_SH_KA, REC_LERP_SH }; /* receitas (rec_run): textura * luz * constante, a mesma com
+                                                                * recorte pelo alfa da textura, mistura de 2 texturas * luz */
 enum { KA_R, KA_T0A, KA_K, KA_T0A_K, KA_TT_K }; /* KA_R: o alfa sai de R[fcc[3]] (interpretador ou constante ja em R)
                                                  * KA_T0A_K: T0.a * k; KA_TT_K: ((T1.a - k) * k + T0.a) * k */
 static int kern_cls(int idx, int stride) {
@@ -2764,6 +2778,17 @@ static void fused_check(FastProg *f) {
     }
 #endif
     f->fused = ok;
+    f->rec = REC_NENHUMA;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    if (ok && (f->fblm == BLM_COR || f->fblm == BLM_NEBLINA) && !f->needMem && !f->ac && f->fnsh && f->needShade[0] &&
+        f->needShade[1] && f->needShade[2] && (f->needShade[3] || f->fblm == BLM_COR) && f->useT[0]) {
+        if (f->kern == KERN_T0_SH_K && !f->useT[1]) {
+            f->rec = !f->cvgXAlpha ? REC_T0_SH_K : f->kAcls == KA_T0A ? REC_T0_SH_KA : REC_NENHUMA;
+        } else if (f->kern == KERN_LERP_TT_SH && f->useT[1] && !f->cvgXAlpha) {
+            f->rec = REC_LERP_SH;
+        }
+    }
+#endif
     {
         /* meia resolucao das texturas (lote 247): a textura e lida em 4 pontos por grupo de 8 pixels (no meio de cada
          * par) e cada ponto vale para os 2 pixels; sombreamento, neblina, mistura com a tela e profundidade continuam
@@ -3454,6 +3479,187 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     return 1;
 }
 
+/* ---- lote 306: receitas ----
+ * Perfil do lote 305: cada grupo de 8 pixels passava por ~200 instrucoes, a maioria relendo opcoes do material e
+ * guardando valores na pilha. Quatro em cada cinco grupos sao da mesma familia (textura, ou mistura de 2 texturas,
+ * vezes luz; com ou sem neblina; opaco, gravando profundidade): aqui tudo fica em registradores, com as mesmas contas.
+ *   q0 luz do grupo, q1 passo da luz, d4-d6 constante, d7 pontilhado, d8-d10 neblina, q6-q9 luz de cada pixel (r g b a)
+ * A mistura (t1 - t0) * c / 256 + t0 (arredondada) e (t1*c + t0*(255-c) + t0 + 128) >> 8: a mesma conta em 16 bits. */
+#define RA_TEX1 "vld4.8 {d28-d31}, [%[tx]]!\n\t"
+#define RA_TEX2                                                                                                  \
+    "add %[t], %[tx], #256\n\t"                                                                                  \
+    "vld4.8 {d28-d31}, [%[tx]]!\n\t"                                                                             \
+    "vld4.8 {d24-d27}, [%[t]]\n\t"                                                                               \
+    "vmull.u8 q10, d24, d4\n\t"                                                                                  \
+    "vmull.u8 q11, d25, d4\n\t"                                                                                  \
+    "vmull.u8 q12, d26, d4\n\t"                                                                                  \
+    "vmlal.u8 q10, d28, d5\n\t"                                                                                  \
+    "vmlal.u8 q11, d29, d5\n\t"                                                                                  \
+    "vmlal.u8 q12, d30, d5\n\t"                                                                                  \
+    "vaddw.u8 q10, q10, d28\n\t"                                                                                 \
+    "vaddw.u8 q11, q11, d29\n\t"                                                                                 \
+    "vaddw.u8 q12, q12, d30\n\t"                                                                                 \
+    "vrshrn.i16 d28, q10, #8\n\t"                                                                                \
+    "vrshrn.i16 d29, q11, #8\n\t"                                                                                \
+    "vrshrn.i16 d30, q12, #8\n\t"
+/* luz: r d22, g d24, b d26 (e alfa d23, so com neblina) */
+#define RA_SH(F1, F2, F3)                                                                                        \
+    "vqshrn.s32 d20, q0, #9\n\t"                                                                                 \
+    "ldr %[t], [%[mk]]\n\t"                                                                                      \
+    "ldr %[u], [%[mk], #4]\n\t"                                                                                  \
+    "vdup.16 q11, d20[0]\n\t"                                                                                    \
+    "vdup.16 q12, d20[1]\n\t"                                                                                    \
+    "vdup.16 q13, d20[2]\n\t" F1                                                                                 \
+    "vqadd.s16 q11, q11, q6\n\t"                                                                                 \
+    "vqadd.s16 q12, q12, q7\n\t"                                                                                 \
+    "vqadd.s16 q13, q13, q8\n\t" F2                                                                              \
+    "and %[t], %[t], %[u]\n\t"                                                                                   \
+    "vqshrun.s16 d22, q11, #7\n\t"                                                                               \
+    "vqshrun.s16 d24, q12, #7\n\t"                                                                               \
+    "vqshrun.s16 d26, q13, #7\n\t" F3
+#define RA_SH0 RA_SH("", "", "")
+#define RA_SHF RA_SH("vdup.16 q10, d20[3]\n\t", "vqadd.s16 q10, q10, q9\n\t", "vqshrun.s16 d23, q10, #7\n\t")
+/* textura * luz: r d20, g d24, b d26 */
+#define RA_MUL                                                                                                   \
+    "vmull.u8 q10, d28, d22\n\t"                                                                                 \
+    "vmull.u8 q12, d29, d24\n\t"                                                                                 \
+    "vmull.u8 q13, d30, d26\n\t"                                                                                 \
+    "vrshrn.i16 d20, q10, #8\n\t"                                                                                \
+    "vrshrn.i16 d24, q12, #8\n\t"                                                                                \
+    "vrshrn.i16 d26, q13, #8\n\t"
+#define RA_K                                                                                                     \
+    "vmull.u8 q10, d20, d4\n\t"                                                                                  \
+    "vmull.u8 q12, d24, d5\n\t"                                                                                  \
+    "vmull.u8 q13, d26, d6\n\t"                                                                                  \
+    "vrshrn.i16 d20, q10, #8\n\t"                                                                                \
+    "vrshrn.i16 d24, q12, #8\n\t"                                                                                \
+    "vrshrn.i16 d26, q13, #8\n\t"
+/* (neblina * a + cor * (255 - a)) / 255: r d28, g d30, b d20 */
+#define RA_FOG                                                                                                   \
+    "vmvn d22, d23\n\t"                                                                                          \
+    "vmull.u8 q14, d8, d23\n\t"                                                                                  \
+    "vmull.u8 q15, d9, d23\n\t"                                                                                  \
+    "vmlal.u8 q14, d20, d22\n\t"                                                                                 \
+    "vmull.u8 q10, d10, d23\n\t"                                                                                 \
+    "vmlal.u8 q15, d24, d22\n\t"                                                                                 \
+    "vmlal.u8 q10, d26, d22\n\t"                                                                                 \
+    "vmov.i16 q12, #1\n\t"                                                                                       \
+    "vsra.u16 q14, q14, #8\n\t"                                                                                  \
+    "vsra.u16 q15, q15, #8\n\t"                                                                                  \
+    "vsra.u16 q10, q10, #8\n\t"                                                                                  \
+    "vadd.i16 q14, q14, q12\n\t"                                                                                 \
+    "vadd.i16 q15, q15, q12\n\t"                                                                                 \
+    "vadd.i16 q10, q10, q12\n\t"                                                                                 \
+    "vshrn.i16 d28, q14, #8\n\t"                                                                                 \
+    "vshrn.i16 d30, q15, #8\n\t"                                                                                 \
+    "vshrn.i16 d20, q10, #8\n\t"
+/* pontilhado e 5551 (q11), z novo (q14) */
+#define RA_PACK(r, g, b, G, B)                                                                                   \
+    "vqadd.u8 " r ", " r ", d7\n\t"                                                                              \
+    "vqadd.u8 " g ", " g ", d7\n\t"                                                                              \
+    "vqadd.u8 " b ", " b ", d7\n\t"                                                                              \
+    "vshll.i8 q11, " r ", #8\n\t"                                                                                \
+    "vshll.i8 " G ", " g ", #8\n\t"                                                                              \
+    "vshll.i8 " B ", " b ", #8\n\t"                                                                              \
+    "vld1.16 {d28-d29}, [%[zn]]\n\t"                                                                             \
+    "vsri.16 q11, " G ", #5\n\t"                                                                                 \
+    "vrev16.8 q14, q14\n\t"                                                                                      \
+    "vsri.16 q11, " B ", #10\n\t"                                                                                \
+    "vorr.i16 q11, #1\n\t"                                                                                       \
+    "vrev16.8 q11, q11\n\t"
+#define RA_PACK0 RA_PACK("d20", "d24", "d26", "q12", "q13")
+#define RA_PACKF RA_PACK("d28", "d30", "d20", "q15", "q10")
+#define RA_FULL                                                                                                  \
+    "cmn %[t], #1\n\t"                                                                                           \
+    "bne 5f\n\t"                                                                                                 \
+    "vmov.i8 d30, #255\n\t"                                                                                      \
+    "vst1.8 {d22-d23}, [%[c]]\n\t"                                                                               \
+    "vst1.8 {d28-d29}, [%[z]]\n\t"                                                                               \
+    "vst1.8 {d30}, [%[cv]]\n\t"                                                                                  \
+    "subs %[n], %[n], #1\n\t"                                                                                    \
+    "bne 1b\n\t"                                                                                                 \
+    "b 9f\n"                                                                                                     \
+    "5:\n\t"
+#define RA_LOOP(TEX, SH, COL, PACK, FULL, AND)                                                                   \
+    "vldmia %[t], {d0-d15}\n\t"                                                                                  \
+    "add %[t], %[t], #128\n\t"                                                                                   \
+    "vldmia %[t], {d16-d19}\n\t"                                                                                 \
+    "1:\n\t"                                                                                                     \
+    "ldrb %[t], [%[lv]], #1\n\t"                                                                                 \
+    "cmp %[gp], %[t]\n\t"                                                                                        \
+    "beq 3f\n"                                                                                                   \
+    "2:\n\t"                                                                                                     \
+    "vadd.i32 q0, q0, q1\n\t"                                                                                    \
+    "add %[gp], %[gp], #1\n\t"                                                                                   \
+    "add %[c], %[c], #16\n\t"                                                                                    \
+    "add %[z], %[z], #16\n\t"                                                                                    \
+    "add %[zn], %[zn], #16\n\t"                                                                                  \
+    "add %[mk], %[mk], #8\n\t"                                                                                   \
+    "add %[cv], %[cv], #8\n\t"                                                                                   \
+    "cmp %[gp], %[t]\n\t"                                                                                        \
+    "bne 2b\n"                                                                                                   \
+    "3:\n\t" TEX SH COL PACK FULL                                                                                \
+    "vld1.8 {d30}, [%[mk]]\n\t" AND                                                                              \
+    "vld1.8 {d24}, [%[cv]]\n\t"                                                                                  \
+    "vmovl.s8 q13, d30\n\t"                                                                                      \
+    "vorr d24, d24, d30\n\t"                                                                                     \
+    "vld1.8 {d20-d21}, [%[c]]\n\t"                                                                               \
+    "vst1.8 {d24}, [%[cv]]\n\t"                                                                                  \
+    "vbit q10, q11, q13\n\t"                                                                                     \
+    "vld1.8 {d24-d25}, [%[z]]\n\t"                                                                               \
+    "vst1.8 {d20-d21}, [%[c]]\n\t"                                                                               \
+    "vbit q12, q14, q13\n\t"                                                                                     \
+    "vst1.8 {d24-d25}, [%[z]]\n\t"                                                                               \
+    "subs %[n], %[n], #1\n\t"                                                                                    \
+    "bne 1b\n"                                                                                                   \
+    "9:\n\t"
+#define RA_GO(...)                                                                                               \
+    __asm__ __volatile__(RA_LOOP(__VA_ARGS__)                                                                    \
+                         : [t] "+&r"(t), [u] "=&r"(u), [lv] "+&r"(lv), [n] "+&r"(n), [gp] "+&r"(gp), [c] "+&r"(c), \
+                           [z] "+&r"(z), [zn] "+&r"(zp), [mk] "+&r"(mp), [cv] "+&r"(cv), [tx] "+&r"(tx)           \
+                         :                                                                                       \
+                         : "cc", "memory", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10",     \
+                           "d11", "d12", "d13", "d14", "d15", "d16", "d17", "d18", "d19", "d20", "d21", "d22",    \
+                           "d23", "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31")
+
+/* n grupos vivos (n > 0) do bloco que comeca em xc. fog = com neblina */
+static inline __attribute__((always_inline)) void rec_run(const SpanCtx *sc, int xc, int n, const uint8_t *lv, const uint8x8_t *mk,
+                                                          const uint16x8_t *zn, const uint32_t *tx, const int fog) {
+    FastCtx *const ctx = sc->ctx;
+    const int rec = sc->f->rec;
+    uint32x4_t b = vaddq_u32(vld1q_u32(sc->base), vdupq_n_u32(0x8000u));
+    const void *t = &ctx->rk;
+    uint32_t u, gp = 0;
+    uint8_t *c = sc->crow + (size_t)xc * 2u, *z = sc->zrow + (size_t)xc * 2u;
+    uint8_t *cv = sc->covW ? sc->covW + xc : ctx->recCv;
+    const uint8x8_t *mp = mk;
+    const uint16x8_t *zp = zn;
+    if (xc != sc->xs) {
+        b = vmlaq_n_u32(b, vld1q_u32((const uint32_t *)ctx->shD), (uint32_t)(xc - sc->xs));
+    }
+    ctx->rk.base = b;
+    ctx->rk.dth = sc->dth;
+    if (!fog) {
+        if (rec == REC_LERP_SH) {
+            RA_GO(RA_TEX2, RA_SH0, RA_MUL, RA_PACK0, RA_FULL, "");
+        } else if (rec == REC_T0_SH_K) {
+            RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K, RA_PACK0, RA_FULL, "");
+        } else {
+            RA_GO(RA_TEX1, RA_SH0, RA_MUL RA_K "vmov.i8 d30, #0xE0\n\t" "vtst.8 d31, d31, d30\n\t", RA_PACK0, "",
+                  "vand d30, d30, d31\n\t");
+        }
+    } else {
+        if (rec == REC_LERP_SH) {
+            RA_GO(RA_TEX2, RA_SHF, RA_MUL, RA_FOG RA_PACKF, RA_FULL, "");
+        } else if (rec == REC_T0_SH_K) {
+            RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RA_FOG RA_PACKF, RA_FULL, "");
+        } else {
+            RA_GO(RA_TEX1, RA_SHF, RA_MUL RA_K "vmov.i8 d27, #0xE0\n\t" "vtst.8 d27, d31, d27\n\t", RA_FOG RA_PACKF, "",
+                  "vand d30, d30, d27\n\t");
+        }
+    }
+}
+
 /* o que vale para o triangulo (ou retangulo) inteiro; devolve o tipo de teste de profundidade */
 static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const GxPrim *p, const FastProg *f, FastCtx *ctx) {
     uint8x8_t *const R = ctx->R;
@@ -3504,6 +3710,16 @@ static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const G
                 ctx->kAv[2] = R[f->kAi[2]];
             }
         }
+        if (f->rec) {
+            #pragma GCC unroll 4
+            for (k = 0; k < 3; k++) {
+                ctx->rk.k[k] = f->rec == REC_T0_SH_K ? ctx->kk[4][k] : f->rec == REC_T0_SH_KA ? ctx->kk[4][k] : ctx->kk[2][0];
+                ctx->rk.fog[k] = ctx->fogc[k];
+            }
+            if (f->rec == REC_LERP_SH) {
+                ctx->rk.k[1] = vmvn_u8(ctx->rk.k[0]);
+            }
+        }
         ctx->rProg = f;
         ctx->rGen = f->gen;
     }
@@ -3515,7 +3731,9 @@ static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const G
             const int32_t d = p->dx[k];
             ctx->shD[k] = d;
             ctx->shO[k] = vcombine_s16(vqrshrn_n_s32(vmulq_n_s32(l0, d), 9), vqrshrn_n_s32(vmulq_n_s32(l1, d), 9));
+            ctx->rk.shO[k] = ctx->shO[k];
         }
+        ctx->rk.step = vshlq_n_s32(vld1q_s32(ctx->shD), 3);
     }
     return zsel;
 }
@@ -3711,6 +3929,26 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             }
         }
         /* --- 3. o resto, grupo a grupo --- */
+        if (((GS >> 1) == BLM_COR || (GS >> 1) == BLM_NEBLINA) && !(GS & 1) && f->rec && gx_rec && sc->zw && !f->cle) {
+            /* (o grupo que passaria do fim da linha da tela, se houver, fica para o caminho geral) */
+            const int g = live[nl - 1];
+            const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
+            if (nr > 0) {
+                rec_run(sc, xc, nr, live, mk, zn, txb[0], (GS >> 1) == BLM_NEBLINA && !fog0);
+            }
+            if (nr == nl) {
+                continue;
+            }
+            {
+                /* (so este grupo) */
+                live[0] = (uint8_t)g;
+                if (nr > 0) {
+                    memmove(txb[0], txb[0] + 8 * nr, 32);
+                    memmove(txb[1], txb[1] + 8 * nr, 32);
+                }
+                nl = 1;
+            }
+        }
         switch (GS) {
             case BLM_COR * 2: if (sc->covW) { GRP_LOOP(BLM_COR, 0, 1) } else { GRP_LOOP(BLM_COR, 0, 0) } break;
             case BLM_COR * 2 + 1: GRP_LOOP(BLM_COR, 1, 0) break;
