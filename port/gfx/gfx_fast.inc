@@ -53,6 +53,7 @@ int gx_spanspec = 1;
  * neblina, e 0 nos dois pontas e varia em linha reta) vai pelo blender sem neblina: (neblina * 0 + cor * 255) / 255 e
  * exatamente a cor, entao a imagem e a mesma, sem as contas da mistura. A maior parte do que esta perto da camera. */
 int gx_fog_skip = 1;
+int gx_hz = 1; /* lote 308: pula triangulos inteiros atras do que ja foi pintado (opcao skip_hidden; replay --sem-escondidos) */
 int gx_rec = 1; /* lote 306: materiais comuns em assembly (opcao material_paths; replay --sem-receita) */
 int gx_tri_whole = 1; /* lote 305: desenha o triangulo inteiro numa chamada (opcao whole_triangle; replay --sem-inteiro) */
 /* 1 = mistura do combinador com multiplicador constante 255 vira so o 1o termo (ver fast_build; no maximo 1/255) */
@@ -140,6 +141,7 @@ typedef struct {
     int fnsh;
     uint32_t fzero;             /* entradas de R que ficam zeradas */
     int fblm;                   /* forma do blender (BLM_*) */
+    int recA;                   /* RALFA_* */
     int rec;                    /* receita em assembly (REC_*, ver rec_run); 0 = caminho geral */
     /* 1 = a ultima mistura e (cor * a + memoria * (1 - a)) com o alfa da entrada, sem pontilhado nem gravar z: onde o
      * alfa e 0 o pixel fica exatamente como estava, entao ele sai da mascara (sem misturar nem gravar). As partes
@@ -174,6 +176,8 @@ typedef struct {
 typedef struct {
     uint8_t v[4][FB];
 } Chan4;
+#define HZ_W 48 /* 768 / 16 */
+#define HZ_H 36 /* 576 / 16 */
 typedef struct {
     uint8_t cV[V_N][FB]; /* constantes do combinador */
     Chan4 cBl[2];        /* [0] cor do blend, [1] cor da neblina (alfa da neblina em v[3]) */
@@ -201,6 +205,9 @@ typedef struct {
         uint8x8_t fog[3], alfa; /* (alfa constante dos transparentes) */
         int16x8_t shO[4];
     } __attribute__((aligned(16))) rk;
+    struct {
+        uint8x8_t r[20];    /* REC_B_K, na ordem de d0..d19: d4 = 255 - alfa; q3, q4, q5 = cor * alfa; q6 = 1 */
+    } __attribute__((aligned(16))) rl;
     int recNo;              /* 1 = as constantes do material nao servem para a receita (REC_B_KK com K0 < K1) */
     uint8_t recCv[72];      /* mascara de mentira, para o trecho que nao marca a cobertura */
 #endif
@@ -213,6 +220,15 @@ typedef struct {
      * por tipo de triangulo desta thread: [0] todos, [1] escondidos inteiros (nenhum grupo vivo), [2] sem linha desta
      * thread ou recusados na montagem, [3] programas fora do caminho fundido (nao contam grupos) */
     uint32_t mG, mL;
+    /* (skip_hidden) maior profundidade de cada bloco de 16x16 pixels, no formato da memoria: ver hz_hidden */
+    const uint8_t *hzImg;
+    const uint8_t *hzOwn;
+    int hzW, hzBand;
+    uint32_t hzGen, hzTick;
+    uint16_t hzMax[HZ_H][HZ_W];
+    uint32_t hzNext[HZ_H][HZ_W]; /* so vale a pena olhar o bloco de novo a partir deste hzTick */
+    uint8_t hzWait[HZ_H][HZ_W];
+    uint32_t hzN, hzHid;         /* (log) triangulos examinados e pulados */
     uint32_t mR; /* dos vivos, quantos pelas receitas em assembly (rec_run) */
     uint64_t mT[4];
     uint32_t mN[4], mGs[2], mLs;
@@ -549,8 +565,10 @@ void gx_premix_stats(double *ms, unsigned *n) {
 static uint64_t g_pmNs0;
 static unsigned g_pmN0;
 int gx_rec_pct(void);
+static void gx_hz_print(void);
 void gx_premix_print(void) { /* (no log, junto da resolucao: so o trecho desde a ultima vez) */
     fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d)\n", gx_rec_pct(), gx_rec);
+    gx_hz_print();
     const unsigned n = g_pmN - g_pmN0;
     if (n) {
         fprintf(stderr, "[mistura] texturas deslizando misturadas: %u (%.3f ms cada)\n", n,
@@ -2275,7 +2293,11 @@ enum {
 enum { KS_T0, KS_T1, KS_SH, KS_K3, KS_K1, KS_T0A, KS_T1A, KS_SHA, KS_BAD };
 enum { REC_NENHUMA, REC_T0_SH_K, REC_T0_SH_KA, REC_LERP_SH, REC_T0_SH,
        /* transparentes (lote 307): com neblina, vezes luz (a agua); e sem luz, (K0 - K1) * textura + K3 (brilhos) */
-       REC_B_SH, REC_B_SH_K, REC_B_KK }; /* receitas (rec_run): textura * luz * constante, a mesma com
+       REC_B_SH, REC_B_SH_K, REC_B_KK,
+       REC_B_T_K, /* textura * constante, com neblina: a agua do Dominio Zora */
+       REC_B_K }; /* cor lisa translucida, sem textura: os claroes e escurecimentos de tela inteira (lote 308) */
+enum { RALFA_CONST, RALFA_T0A, RALFA_T0A_K, RALFA_CONTA }; /* de onde vem o alfa dos REC_B_SH*: a conta (com T0.a e T1.a) e feita
+                                                            * antes, por grupo, e o assembly le pronto */ /* receitas (rec_run): textura * luz * constante, a mesma com
                                                                 * recorte pelo alfa da textura, mistura de 2 texturas * luz */
 enum { KA_R, KA_T0A, KA_K, KA_T0A_K, KA_TT_K }; /* KA_R: o alfa sai de R[fcc[3]] (interpretador ou constante ja em R)
                                                  * KA_T0A_K: T0.a * k; KA_TT_K: ((T1.a - k) * k + T0.a) * k */
@@ -2605,17 +2627,19 @@ static void fused_memo_put(const FastProg *f) {
     m->valid = 1;
 }
 
-/* o alfa do combinador sai so de constantes (primitiva, ambiente, 1): um valor para o material todo */
-static int rec_const(int v) {
-    return (v >= V_PRIM && v < V_PRIM + 4) || (v >= V_ENV && v < V_ENV + 4) || (v >= V_LODF && v <= V_ZERO);
+/* o alfa do combinador sai so de constantes (primitiva, ambiente, 1): um valor para o material todo. tex = 1: vale tambem
+ * o alfa das texturas (a conta e feita por grupo, antes do assembly) */
+static int rec_entra(int v, int tex) {
+    return (v >= V_PRIM && v < V_PRIM + 4) || (v >= V_ENV && v < V_ENV + 4) || (v >= V_LODF && v <= V_ZERO) ||
+           (tex && (v == V_T0 + 3 || v == V_T1 + 3));
 }
-static int rec_alfa_const(const FastProg *f) {
+static int rec_alfa(const FastProg *f, int tex) {
     int k, j, d, ok;
     if (f->kAcls == KA_K) {
         return 1;
     }
     if (f->kAcls != KA_R) {
-        return 0;
+        return tex;
     }
     for (k = 0; k < f->nfopsA; k++) {
         const int kind = f->fopsA[k][0];
@@ -2624,18 +2648,18 @@ static int rec_alfa_const(const FastProg *f) {
             if (kind > 2) {
                 return 0;
             }
-            if ((kind == 0 && j != 5) || (kind == 1 && (j == 3 || j == 5)) || rec_const(f->fopsA[k][j])) {
+            if ((kind == 0 && j != 5) || (kind == 1 && (j == 3 || j == 5)) || rec_entra(f->fopsA[k][j], tex)) {
                 continue;
             }
             for (d = 0, ok = 0; d < k; d++) {
-                ok |= f->fopsA[d][1] == f->fopsA[k][j]; /* (resultado de uma conta anterior, que ja e constante) */
+                ok |= f->fopsA[d][1] == f->fopsA[k][j]; /* (resultado de uma conta anterior) */
             }
             if (!ok) {
                 return 0;
             }
         }
     }
-    if (rec_const(f->fcc[3])) {
+    if (rec_entra(f->fcc[3], tex)) {
         return 1;
     }
     for (d = 0, ok = 0; d < f->nfopsA; d++) {
@@ -2824,6 +2848,7 @@ static void fused_check(FastProg *f) {
 #endif
     f->fused = ok;
     f->rec = REC_NENHUMA;
+    f->recA = RALFA_CONST;
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
     if (ok && (f->fblm == BLM_COR || f->fblm == BLM_NEBLINA) && !f->needMem && !f->ac && f->fnsh && f->needShade[0] &&
         f->needShade[1] && f->needShade[2] && (f->needShade[3] || f->fblm == BLM_COR) && f->useT[0]) {
@@ -2835,14 +2860,23 @@ static void fused_check(FastProg *f) {
             f->rec = REC_T0_SH;
         }
     }
-    if (ok && f->needMem && !f->ac && !f->cvgXAlpha && !f->alphaCvgSel && !f->a0skip && !f->cdith && !f->zupd && f->useT[0] &&
-        !f->useT[1]) {
-        if (f->fblm == BLM_NEB_ALFA && (f->kern == KERN_T0_SH || f->kern == KERN_T0_SH_K) && f->fnsh && f->needShade[0] &&
-            f->needShade[1] && f->needShade[2] && f->needShade[3] && (f->kAcls == KA_T0A || rec_alfa_const(f))) {
+    if (ok && f->needMem && !f->cvgXAlpha && !f->alphaCvgSel && !f->a0skip && !f->cdith && !f->zupd) {
+        const int mistura = f->fblm == BLM_GERAL && !f->cyc2 && f->forceBl && f->bl[0][0] == 0 && f->bl[0][1] == 0 &&
+                            f->bl[0][2] == 1 && f->bl[0][3] == 0;
+        if (f->fblm == BLM_NEB_ALFA && !f->ac && f->useT[0] && (f->kern == KERN_T0_SH || f->kern == KERN_T0_SH_K) && f->fnsh &&
+            f->needShade[0] && f->needShade[1] && f->needShade[2] && f->needShade[3] && rec_alfa(f, 1)) {
+            f->recA = f->kAcls == KA_T0A ? RALFA_T0A : f->kAcls == KA_T0A_K ? RALFA_T0A_K : rec_alfa(f, 0) ? RALFA_CONST : RALFA_CONTA;
             f->rec = f->kern == KERN_T0_SH ? REC_B_SH : REC_B_SH_K;
-        } else if (f->fblm == BLM_GERAL && !f->cyc2 && f->forceBl && f->bl[0][0] == 0 && f->bl[0][1] == 0 && f->bl[0][2] == 1 &&
-                   f->bl[0][3] == 0 && f->kern == KERN_KK_T0 && (f->kAcls == KA_T0A || f->kAcls == KA_T0A_K)) {
+        } else if (f->fblm == BLM_NEB_ALFA && !f->ac && f->useT[0] && f->kern == KERN_T0_K && f->fnsh && f->needShade[3] &&
+                   rec_alfa(f, 1)) {
+            f->recA = f->kAcls == KA_T0A ? RALFA_T0A : f->kAcls == KA_T0A_K ? RALFA_T0A_K : rec_alfa(f, 0) ? RALFA_CONST : RALFA_CONTA;
+            f->rec = REC_B_T_K;
+        } else if (mistura && !f->ac && f->useT[0] && !f->useT[1] && f->kern == KERN_KK_T0 &&
+                   (f->kAcls == KA_T0A || f->kAcls == KA_T0A_K)) {
             f->rec = REC_B_KK;
+        } else if (mistura && !f->useT[0] && !f->useT[1] && f->kern == KERN_K && f->ac != 3 && f->nfopsA == 0 && rec_alfa(f, 0)) {
+            /* (com teste de alfa: a transparencia e a mesma no material todo; se fosse reprovada, f->dead) */
+            f->rec = REC_B_K;
         }
     }
 #endif
@@ -3686,6 +3720,22 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "ldr %[t], [%[mk]]\n\t"                                                                                      \
     "ldr %[u], [%[mk], #4]\n\t"                                                                                  \
     "and %[t], %[t], %[u]\n\t"
+/* so o alfa da luz (a neblina): d23; e textura * constante nos registradores de RA_MUL */
+#define RB_SHA                                                                                                   \
+    "vqshrn.s32 d20, q0, #9\n\t"                                                                                 \
+    "ldr %[t], [%[mk]]\n\t"                                                                                      \
+    "ldr %[u], [%[mk], #4]\n\t"                                                                                  \
+    "vdup.16 q11, d20[3]\n\t"                                                                                    \
+    "and %[t], %[t], %[u]\n\t"                                                                                   \
+    "vqadd.s16 q11, q11, q9\n\t"                                                                                 \
+    "vqshrun.s16 d23, q11, #7\n\t"
+#define RB_TK                                                                                                    \
+    "vmull.u8 q10, d28, d4\n\t"                                                                                  \
+    "vmull.u8 q12, d29, d5\n\t"                                                                                  \
+    "vmull.u8 q13, d30, d6\n\t"                                                                                  \
+    "vrshrn.i16 d20, q10, #8\n\t"                                                                                \
+    "vrshrn.i16 d24, q12, #8\n\t"                                                                                \
+    "vrshrn.i16 d26, q13, #8\n\t"
 #define RB_KK                                                                                                    \
     "vmull.u8 q10, d28, d4\n\t"                                                                                  \
     "vmull.u8 q11, d29, d5\n\t"                                                                                  \
@@ -3722,9 +3772,34 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "vsri.16 q14, q15, #5\n\t"                                                                                   \
     "vsri.16 q14, q10, #10\n\t"                                                                                  \
     "vorr.i16 q14, #1\n\t"
+#define RB_BLENDK(SWAP)                                                                                          \
+    "vld1.8 {d22-d23}, [%[c]]\n\t" SWAP                                                                          \
+    "vmov q14, q3\n\t"                                                                                           \
+    "vshrn.i16 d24, q11, #8\n\t"                                                                                 \
+    "vshrn.i16 d25, q11, #3\n\t"                                                                                 \
+    "vshl.i16 q11, q11, #2\n\t"                                                                                  \
+    "vmov q15, q4\n\t"                                                                                           \
+    "vsri.8 d24, d24, #5\n\t"                                                                                    \
+    "vmovn.i16 d26, q11\n\t"                                                                                     \
+    "vsri.8 d25, d25, #5\n\t"                                                                                    \
+    "vmov q10, q5\n\t"                                                                                           \
+    "vsri.8 d26, d26, #5\n\t"                                                                                    \
+    "vmlal.u8 q14, d24, d4\n\t"                                                                                  \
+    "vmlal.u8 q15, d25, d4\n\t"                                                                                  \
+    "vmlal.u8 q10, d26, d4\n\t"                                                                                  \
+    "vsra.u16 q14, q14, #8\n\t"                                                                                  \
+    "vsra.u16 q15, q15, #8\n\t"                                                                                  \
+    "vsra.u16 q10, q10, #8\n\t"                                                                                  \
+    "vadd.i16 q14, q14, q6\n\t"                                                                                  \
+    "vadd.i16 q15, q15, q6\n\t"                                                                                  \
+    "vadd.i16 q10, q10, q6\n\t"                                                                                  \
+    "vsri.16 q14, q15, #5\n\t"                                                                                   \
+    "vsri.16 q14, q10, #10\n\t"                                                                                  \
+    "vorr.i16 q14, #1\n\t"
 #define RB_BE "vrev16.8 q14, q14\n\t"
 #define RB_BEM "vrev16.8 q11, q11\n\t"
-#define RB_LOOP(TEX, SH, COL, ALFA, FOG, SWM, SWS)                                                               \
+#define RB_LOOP(TEX, SH, COL, ALFA, FOG, SWM, SWS) RB_LOOPX(TEX SH ALFA COL FOG RB_BLEND(SWM) SWS)
+#define RB_LOOPX(CORPO)                                                               \
     "vldmia %[t], {d0-d15}\n\t"                                                                                  \
     "add %[t], %[t], #128\n\t"                                                                                   \
     "vldmia %[t], {d16-d19}\n\t"                                                                                 \
@@ -3739,7 +3814,7 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "add %[mk], %[mk], #8\n\t"                                                                                   \
     "cmp %[gp], %[t]\n\t"                                                                                        \
     "bne 2b\n"                                                                                                   \
-    "3:\n\t" TEX SH ALFA COL FOG RB_BLEND(SWM) SWS                                                               \
+    "3:\n\t" CORPO                                                               \
     "cmn %[t], #1\n\t"                                                                                           \
     "bne 5f\n\t"                                                                                                 \
     "vst1.8 {d28-d29}, [%[c]]\n\t"                                                                               \
@@ -3755,28 +3830,42 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "subs %[n], %[n], #1\n\t"                                                                                    \
     "bne 1b\n"                                                                                                   \
     "9:\n\t"
-#define RB_GO(...)                                                                                               \
-    __asm__ __volatile__(RB_LOOP(__VA_ARGS__)                                                                    \
+#define RB_GO(...) RB_GOX(RB_LOOP(__VA_ARGS__))
+#define RB_GOX(CORPO)                                                                                            \
+    __asm__ __volatile__(CORPO                                                                    \
                          : [t] "+&r"(t), [u] "=&r"(u), [lv] "+&r"(lv), [n] "+&r"(n), [gp] "+&r"(gp), [c] "+&r"(c), \
-                           [mk] "+&r"(mp), [tx] "+&r"(tx)                                                        \
+                           [mk] "+&r"(mp), [tx] "+&r"(tx), [al] "+&r"(al)                                        \
                          :                                                                                       \
                          : "cc", "memory", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10",     \
                            "d11", "d12", "d13", "d14", "d15", "d16", "d17", "d18", "d19", "d20", "d21", "d22",    \
                            "d23", "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31")
 #define RB_T0A "vmov d11, d31\n\t"
+#define RB_AMEM "vld1.8 {d11}, [%[al]]!\n\t"
+/* (q10: o unico livre depois da luz) */
 #define RB_T0AK                                                                                                  \
-    "vmull.u8 q13, d31, d7\n\t"                                                                                  \
-    "vrshrn.i16 d11, q13, #8\n\t"
+    "vmull.u8 q10, d31, d7\n\t"                                                                                  \
+    "vrshrn.i16 d11, q10, #8\n\t"
 
 /* como rec_run, para os transparentes (REC_B_*) */
 static inline __attribute__((always_inline)) void rec_runb(const SpanCtx *sc, int xc, int n, const uint8_t *lv, const uint8x8_t *mk,
-                                                           const uint32_t *tx, const int kk) {
+                                                           const uint32_t *tx, const uint32_t *tx1, const int kk) {
     FastCtx *const ctx = sc->ctx;
     const FastProg *const f = sc->f;
     const void *t = &ctx->rk;
     uint32_t u, gp = 0;
     uint8_t *c = sc->crow + (size_t)xc * 2u;
     const uint8x8_t *mp = mk;
+    uint8x8_t alfa[8];
+    const uint8x8_t *al = alfa;
+    if (kk && f->rec == REC_B_K) {
+        t = &ctx->rl;
+        if (f->cle) {
+            RB_GOX(RB_LOOPX(RB_MK RB_BLENDK("")));
+        } else {
+            RB_GOX(RB_LOOPX(RB_MK RB_BLENDK(RB_BEM) RB_BE));
+        }
+        return;
+    }
     if (kk) {
         ctx->rk.dth = ctx->rk.alfa;
         if (f->kAcls == KA_T0A_K) {
@@ -3801,12 +3890,68 @@ static inline __attribute__((always_inline)) void rec_runb(const SpanCtx *sc, in
         }
         ctx->rk.base = b;
     }
-    if (f->rec == REC_B_SH) {
-        if (f->kAcls == KA_T0A) {
+    if (f->recA == RALFA_T0A_K) {
+        ctx->rk.dth = ctx->rk.alfa;
+    } else if (f->recA == RALFA_CONTA) {
+        uint8x8_t *const R = ctx->R;
+        int i;
+        for (i = 0; i < n; i++) {
+            const uint8x8_t a0 = vld4_u8((const uint8_t *)(tx + 8 * i)).val[3];
+            const uint8x8_t a1 = f->useT[1] ? vld4_u8((const uint8_t *)(tx1 + 8 * i)).val[3] : vdup_n_u8(0);
+            if (f->kAcls == KA_TT_K) {
+                alfa[i] = vrshrn_n_u16(vmull_u8(cc8(a1, ctx->kAv[0], ctx->kAv[1], a0), ctx->kAv[2]), 8);
+            } else {
+                R[V_T0 + 3] = a0;
+                R[V_T1 + 3] = a1;
+                fused_ops_run(R, (const FusedOp *)f->fopsA, f->nfopsA);
+                alfa[i] = R[f->fcc[3]];
+            }
+        }
+    }
+    if (f->rec == REC_B_T_K) {
+        if (f->recA == RALFA_T0A) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_T0A, RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_T0A, RA_FOG, RB_BEM, RB_BE);
+            }
+        } else if (f->recA == RALFA_T0A_K) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_T0AK, RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_T0AK, RA_FOG, RB_BEM, RB_BE);
+            }
+        } else if (f->recA == RALFA_CONTA) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_AMEM, RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RB_SHA, RB_TK, RB_AMEM, RA_FOG, RB_BEM, RB_BE);
+            }
+        } else {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RB_SHA, RB_TK, "", RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RB_SHA, RB_TK, "", RA_FOG, RB_BEM, RB_BE);
+            }
+        }
+    } else if (f->rec == REC_B_SH) {
+        if (f->recA == RALFA_T0A) {
             if (f->cle) {
                 RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0A, RA_FOG, "", "");
             } else {
                 RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0A, RA_FOG, RB_BEM, RB_BE);
+            }
+        } else if (f->recA == RALFA_T0A_K) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0AK, RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_T0AK, RA_FOG, RB_BEM, RB_BE);
+            }
+        } else if (f->recA == RALFA_CONTA) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_AMEM, RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL, RB_AMEM, RA_FOG, RB_BEM, RB_BE);
             }
         } else {
             if (f->cle) {
@@ -3816,11 +3961,23 @@ static inline __attribute__((always_inline)) void rec_runb(const SpanCtx *sc, in
             }
         }
     } else {
-        if (f->kAcls == KA_T0A) {
+        if (f->recA == RALFA_T0A) {
             if (f->cle) {
                 RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0A, RA_FOG, "", "");
             } else {
                 RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0A, RA_FOG, RB_BEM, RB_BE);
+            }
+        } else if (f->recA == RALFA_T0A_K) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0AK, RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_T0AK, RA_FOG, RB_BEM, RB_BE);
+            }
+        } else if (f->recA == RALFA_CONTA) {
+            if (f->cle) {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_AMEM, RA_FOG, "", "");
+            } else {
+                RB_GO(RA_TEX1, RA_SHF, RA_MUL RA_K, RB_AMEM, RA_FOG, RB_BEM, RB_BE);
             }
         } else {
             if (f->cle) {
@@ -3952,10 +4109,10 @@ static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const G
         }
         ctx->recNo = 0;
         if (f->rec) {
-            const int ik = f->rec == REC_LERP_SH ? 2 : 4;
+            const int ik = f->rec == REC_LERP_SH || f->rec == REC_B_T_K ? 2 : 4;
             #pragma GCC unroll 4
             for (k = 0; k < 3; k++) {
-                ctx->rk.k[k] = ctx->kk[ik][ik == 2 ? 0 : k];
+                ctx->rk.k[k] = ctx->kk[ik][f->rec == REC_LERP_SH ? 0 : k];
                 ctx->rk.fog[k] = ctx->fogc[k];
             }
             if (f->rec == REC_LERP_SH) {
@@ -3970,7 +4127,20 @@ static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const G
                 }
                 ctx->recNo = vget_lane_u8(ge, 0) == 0;
                 ctx->rk.alfa = f->kAcls == KA_T0A_K ? ctx->kAv[0] : vdup_n_u8(0);
-            } else if (f->rec >= REC_B_SH) {
+            } else if (f->rec == REC_B_K) {
+                const uint8x8_t a = f->kAcls == KA_K ? ctx->kA : R[f->fcc[3]];
+                ctx->rl.r[4] = vmvn_u8(a);
+                #pragma GCC unroll 4
+                for (k = 0; k < 3; k++) {
+                    const uint16x8_t x = vmull_u8(ctx->kk[0][k], a);
+                    ctx->rl.r[6 + 2 * k] = vreinterpret_u8_u16(vget_low_u16(x));
+                    ctx->rl.r[7 + 2 * k] = vreinterpret_u8_u16(vget_high_u16(x));
+                }
+                ctx->rl.r[12] = ctx->rl.r[13] = vreinterpret_u8_u16(vdup_n_u16(1));
+                ctx->recNo = f->ac == 1 && vget_lane_u8(vcge_u8(a, vdup_n_u8(f->blendc[3])), 0) == 0;
+            } else if (f->rec >= REC_B_SH && f->recA == RALFA_T0A_K) {
+                ctx->rk.alfa = ctx->kAv[0];
+            } else if (f->rec >= REC_B_SH && f->recA == RALFA_CONST) {
                 if (f->nfopsA) {
                     fused_ops_run(R, (const FusedOp *)f->fopsA, f->nfopsA); /* (so constantes: vale para o material todo) */
                 }
@@ -4191,14 +4361,17 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
             if (nr > 0) {
                 ctx->mR += (uint32_t)nr;
-                rec_runb(sc, xc, nr, live, mk, txb[0], GS == BLM_GERAL * 2 + 1);
+                rec_runb(sc, xc, nr, live, mk, txb[0], txb[1], GS == BLM_GERAL * 2 + 1);
             }
             if (nr == nl) {
                 continue;
             }
             live[0] = (uint8_t)g; /* (so este grupo, pelo caminho geral) */
-            if (nr > 0) {
+            if (nr > 0 && useT0) {
                 memmove(txb[0], txb[0] + 8 * nr, 32);
+            }
+            if (nr > 0 && useT1) {
+                memmove(txb[1], txb[1] + 8 * nr, 32);
             }
             nl = 1;
         }
@@ -4979,6 +5152,13 @@ int gx_rec_pct(void) {
     return l > 0 ? (int)(100.0 * ((double)g_ctx[0].mR + g_ctx[1].mR) / l + 0.5) : 0;
 #else
     return 0;
+#endif
+}
+
+static void gx_hz_print(void) {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const unsigned n = g_ctx[0].hzN + g_ctx[1].hzN, h = g_ctx[0].hzHid + g_ctx[1].hzHid;
+    fprintf(stderr, "[escondidos] %u triangulos examinados, %u pulados (%u%%) (skip_hidden = %d)\n", n, h, n ? (unsigned)(100ull * h / n) : 0, gx_hz);
 #endif
 }
 
@@ -5781,6 +5961,120 @@ static void hid_print(void) {
     flushes = 0;
 }
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* ---- lote 308: triangulos escondidos ----
+ * No Fundo do Poco, 20% do tempo de pintura (ate 38%) ia para triangulos que ninguem ve, atras das paredes ja pintadas.
+ * Cada thread guarda a maior profundidade de cada bloco de 16x16. O valor so e calculado quando um triangulo pergunta, lendo
+ * a memoria de profundidade, e um valor velho continua seguro: durante a fila a profundidade so diminui (quem grava passou
+ * no teste). O que pode aumenta-la (limpeza, gravar sem teste, outra memoria, linhas pegas da outra thread) zera a tabela.
+ * Linhas da outra thread no mesmo bloco so podem deixar o valor maior do que o das nossas, nunca menor. */
+static unsigned g_hzGen = 1; /* muda a cada fila (batch_start) */
+static void hz_reset(FastCtx *ctx) {
+    memset(ctx->hzMax, 0xFF, sizeof ctx->hzMax);
+    memset(ctx->hzNext, 0, sizeof ctx->hzNext);
+    memset(ctx->hzWait, 0, sizeof ctx->hzWait);
+    ctx->hzTick = 0;
+}
+static uint32_t hz_tile(const uint8_t *z, int w, int tx, int ty, int h) {
+    uint16x8_t m = vdupq_n_u16(0);
+    uint16x4_t a;
+    int y;
+    const int y1 = ty * 16 + 16 < h ? ty * 16 + 16 : h;
+    for (y = ty * 16; y < y1; y++) {
+        const uint8_t *p = z + ((size_t)y * (size_t)w + (size_t)tx * 16u) * 2u;
+        m = vmaxq_u16(m, vmaxq_u16(vreinterpretq_u16_u8(vrev16q_u8(vld1q_u8(p))), vreinterpretq_u16_u8(vrev16q_u8(vld1q_u8(p + 16)))));
+    }
+    a = vpmax_u16(vget_low_u16(m), vget_high_u16(m));
+    a = vpmax_u16(a, a);
+    a = vpmax_u16(a, a);
+    return vget_lane_u16(a, 0);
+}
+/* 1 = nenhum pixel deste triangulo passaria no teste de profundidade */
+static int hz_hidden(FastCtx *ctx, const GxJob *j, const FastProg *f, const uint8_t *own, int band, int nb) {
+    const TriEdges *g = &j->g;
+    const GxPrim *p = &j->P;
+    float x0, x1, zm;
+    int k, bx0, bx1, by0, by1, tx, ty;
+    uint32_t zc;
+    if (ctx->hzImg != f->zimg || ctx->hzW != f->cwidth || ctx->hzGen != g_hzGen || ctx->hzOwn != own || ctx->hzBand != band) {
+        ctx->hzImg = f->zimg;
+        ctx->hzW = f->cwidth;
+        ctx->hzGen = g_hzGen;
+        ctx->hzOwn = own;
+        ctx->hzBand = band;
+        hz_reset(ctx);
+    }
+    ctx->hzTick++;
+    if (ctx->hzTick < 24 || g->ye - g->ys < 5 || g->ye >= HZ_H * 16 || (f->cwidth & 15) || f->cwidth > HZ_W * 16) {
+        return 0;
+    }
+    x0 = g->px[0] < g->px[1] ? g->px[0] : g->px[1];
+    x1 = g->px[0] < g->px[1] ? g->px[1] : g->px[0];
+    x0 = x0 < g->px[2] ? x0 : g->px[2];
+    x1 = x1 > g->px[2] ? x1 : g->px[2];
+    bx0 = x0 <= (float)g->sx0 ? g->sx0 : (int)x0;
+    bx1 = x1 >= (float)g->sx1 ? g->sx1 : (int)x1;
+    if (bx1 - bx0 < 4) {
+        return 0;
+    }
+    by0 = g->ys >> 4;
+    by1 = g->ye >> 4;
+    bx0 >>= 4;
+    bx1 >>= 4;
+    if ((bx1 - bx0 + 1) * (by1 - by0 + 1) > 160) {
+        return 0;
+    }
+    /* o ponto mais perto: o menor dos 3 vertices, com folga de 2 pixels nos dois sentidos (o z e calculado no canto do pixel)
+     * e dos arredondamentos */
+    zm = 4.0e9f;
+    for (k = 0; k < 3; k++) {
+        const float z = (float)p->c[GXP_Z] + (float)p->dx[GXP_Z] * g->px[k] + (float)p->dy[GXP_Z] * g->py[k];
+        zm = z < zm ? z : zm;
+    }
+    zm -= 2.0f * (fabsf((float)p->dx[GXP_Z]) + fabsf((float)p->dy[GXP_Z])) + 2048.0f;
+    if (!(zm > 0.0f)) {
+        return 0;
+    }
+    zc = zm >= (float)(0x3FFFF * 256.0f) ? 0x3FFFFu : (uint32_t)zm >> 8;
+    zc = gx_zcomp(zc) << 2;
+    ctx->hzN++;
+    for (ty = by0; ty <= by1; ty++) {
+        int y = ty * 16 < g->ys ? g->ys : ty * 16;
+        const int y1 = ty * 16 + 15 > g->ye ? g->ye : ty * 16 + 15;
+        while (y <= y1 && !row_mine_t(own, y, band, nb)) {
+            y++;
+        }
+        if (y > y1) {
+            continue; /* (faixa so da outra thread) */
+        }
+        for (tx = bx0; tx <= bx1; tx++) {
+            uint32_t m = ctx->hzMax[ty][tx];
+            if (zc > m) {
+                continue;
+            }
+            if (ctx->hzTick < ctx->hzNext[ty][tx]) {
+                return 0;
+            }
+            m = hz_tile(f->zimg, f->cwidth, tx, ty, HZ_H * 16);
+            ctx->hzMax[ty][tx] = (uint16_t)m;
+            if (zc > m) {
+                ctx->hzWait[ty][tx] = 0;
+                ctx->hzNext[ty][tx] = ctx->hzTick + 32;
+                continue;
+            }
+            /* (olhou a toa: espera cada vez mais para olhar este bloco de novo) */
+            if (ctx->hzWait[ty][tx] < 4) {
+                ctx->hzWait[ty][tx]++;
+            }
+            ctx->hzNext[ty][tx] = ctx->hzTick + (24u << ctx->hzWait[ty][tx]);
+            return 0;
+        }
+    }
+    ctx->hzHid++;
+    return 1;
+}
+#endif
+
 static void run_jobs(FastCtx *ctx, int band, int nb, int i0, int i1) {
     int i, y;
     const int med = gx_hidden_stats;
@@ -5799,6 +6093,27 @@ static void run_jobs(FastCtx *ctx, int band, int nb, int i0, int i1) {
             mg0 = ctx->mG;
             ml0 = ctx->mL;
         }
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        if (gx_hz) {
+            const FastProg *f = &g_progs[j->prog];
+            if (j->kind == JOB_TRI) {
+                if (j->P.useZ && f->zimg != NULL && !(j->flags & JOBF_LAZY)) {
+                    if (f->zcmp && !f->zdec) {
+                        if (hz_hidden(ctx, j, f, own, band, nb)) {
+                            goto feito;
+                        }
+                    } else if (f->zupd) {
+                        ctx->hzImg = NULL; /* (grava sem o teste normal: a profundidade pode aumentar) */
+                    }
+                }
+                if (f->cimg == ctx->hzImg) {
+                    ctx->hzImg = NULL;
+                }
+            } else {
+                ctx->hzImg = NULL; /* (limpezas, retangulos, fundo adiado) */
+            }
+        }
+#endif
         ctx->covW = (j->flags & JOBF_COVW) != 0;
         ctx->hdF = (j->flags & JOBF_HDF) != 0;
         far_job(ctx, &g_progs[j->prog], j->flags);
@@ -5896,6 +6211,9 @@ static void run_jobs(FastCtx *ctx, int band, int nb, int i0, int i1) {
                 break;
             }
         }
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    feito:
+#endif
         if (med && j->kind == JOB_TRI) {
             const uint64_t dt = fast_now_ns() - mt0;
             const uint32_t dg = ctx->mG - mg0, dl = ctx->mL - ml0;
@@ -6065,6 +6383,9 @@ static void wake_helper(void) {
 
 /* primeiro trabalho de um lote: acorda a auxiliar para ela ir desenhando junto */
 static void batch_start(void) {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    g_hzGen++; /* (antes de acordar a auxiliar) */
+#endif
 #ifdef __linux__
     if (gx_threads >= 2) {
         /* a auxiliar segue a classe de quem desenha (tempo real ou normal) */
