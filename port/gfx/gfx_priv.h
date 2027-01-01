@@ -157,7 +157,9 @@ typedef struct GxTex_ {
      * bbKey = key da textura quando foi calculado (0 = ainda nao) */
     int16_t bb[4];
     uint64_t bbKey;
+    uint32_t ver; /* numero unico, trocado quando a textura nasce e quando pp, pf ou pf4 sao liberados (gfx_fast.inc, prog_find) */
 } GxTex;
+extern uint32_t gx_tex_ver; /* gfx_rdp.c */
 
 /* sonda de pixel (--probe X,Y): guarda a ultima escrita naquele pixel, por framebuffer */
 #define GX_PROBE_MAX 4
@@ -405,6 +407,8 @@ extern int gx_hr_alvo;                            /* ms por desenho que a resolu
 extern int gx_hr_fixo;                            /* 1 = sempre o tamanho maximo (teste no PC) */
 int gx_img_size(const void *img, int *w, int *h); /* gfx_hook.c: tamanho de uma imagem intermediaria */
 void gx_tex_resolve(void);
+void gx_tex_resolve_which(int which);
+extern int gx_tex_only_used;
 GxTex *gx_tex_get(int tileIndex);
 void gx_tex_flush(void);
 

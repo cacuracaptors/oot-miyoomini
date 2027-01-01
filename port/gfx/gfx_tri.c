@@ -193,8 +193,11 @@ static struct PipeSig {
     uint64_t txKey[2];
     GxTile tile[2];
     uint8_t prim[4], env[4], blendc[4], fogc[4], primLodFrac, pad[3];
+    int csiz;
+    int cle;
+    /* daqui em diante, o alvo: nao entra na procura do programa guardado (prog_find), so e trocado nele */
     const uint8_t *cimg, *zimg;
-    int cwidth, csiz;
+    int cwidth;
 } g_sig;
 
 void gx_pipe_begin(void) {
@@ -265,9 +268,11 @@ void gx_pipe_begin(void) {
             pc.useT1 = use[1][1];
         }
     }
-    gx_tex_resolve();
     {
         struct PipeSig sg;
+        /* (modo COPY le a textura sem passar pelo combinador) */
+        const int which = gx_tex_only_used ? (pc.useT0 || pc.cyc == GX_CYC_COPY ? 1 : 0) | (pc.useT1 ? 2 : 0) : 3;
+        gx_tex_resolve_which(which);
         memset(&sg, 0, sizeof sg);
         sg.omL = gx.omL;
         sg.omH = gx.omH;
@@ -275,6 +280,9 @@ void gx_pipe_begin(void) {
         sg.combW1 = gx.combW1;
         sg.texTile = gx.texTile;
         for (k = 0; k < 2; k++) {
+            if (!(which >> k & 1)) {
+                continue; /* (o que nao e lido nao muda o programa do pixel) */
+            }
             sg.tx[k] = gx.rtex[k];
             sg.txPx[k] = gx.rtex[k] ? gx.rtex[k]->px : NULL;
             sg.txKey[k] = gx.rtex[k] ? gx.rtex[k]->key : 0;
@@ -290,6 +298,7 @@ void gx_pipe_begin(void) {
         sg.zimg = gx.zimg;
         sg.cwidth = gx.cimg.width;
         sg.csiz = gx.cimg.siz;
+        sg.cle = gx.cle;
         if (memcmp(&sg, &g_sig, sizeof sg) != 0) {
             g_sig = sg;
             g_pipeGen++;

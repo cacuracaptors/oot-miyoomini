@@ -812,7 +812,9 @@ static void cmd_modifyvtx(uint32_t w0, uint32_t w1) {
 }
 
 void gx_reset_frame(void) {
+    extern void gx_prog_begin(void); /* gfx_fast.inc */
     int i;
+    gx_prog_begin();
     memset(gx.seg, 0, sizeof gx.seg);
     gx.mvTop = 0;
     mat_ident(gx.mv[0]);

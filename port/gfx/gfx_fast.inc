@@ -268,7 +268,6 @@ static inline void far_job(FastCtx *ctx, const FastProg *f, int flags) {
 }
 
 
-static FastProg g_fp;
 
 /* Fundo adiado (ceu, cor de fundo): ver bg_pre. Uma mascara de bytes por pixel da tela: 0xFF = algum
  * desenho posterior ja escreveu ali. Linhas com folga de 16 bytes (os grupos de 8 passam do fim). */
@@ -580,10 +579,12 @@ static unsigned g_pmN0;
 int gx_rec_pct(void);
 int gx_lin_pct(void);
 int gx_tiny_pct(void);
+int gx_keep_pct(void);
+extern int gx_prog_keep;
 static void gx_hz_print(void);
 void gx_premix_print(void) { /* (no log, junto da resolucao: so o trecho desde a ultima vez) */
-    fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d); %d%% com a textura em linha reta a cada 8 (texture_steps = %d); %d%% em triangulos pequenos (small_triangles = %d)\n", gx_rec_pct(), gx_rec,
-            gx_lin_pct(), gx_tex_lin, gx_tiny_pct(), gx_tiny);
+    fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d); %d%% com a textura em linha reta a cada 8 (texture_steps = %d); %d%% em triangulos pequenos (small_triangles = %d); %d%% dos materiais ja montados (keep_materials = %d)\n", gx_rec_pct(), gx_rec,
+            gx_lin_pct(), gx_tex_lin, gx_tiny_pct(), gx_tiny, gx_keep_pct(), gx_prog_keep);
     gx_hz_print();
     const unsigned n = g_pmN - g_pmN0;
     if (n) {
@@ -1134,8 +1135,7 @@ static const LsMap *lskip_build(const FastProg *f) {
     return m;
 }
 
-static void fast_build(void) {
-    FastProg *f = &g_fp;
+static void fast_build(FastProg *f) {
     int k, ch, i;
     f->gen = g_pipeGen;
     f->cyc2 = pc.cyc == GX_CYC_2;
@@ -1773,6 +1773,7 @@ static void tex_pad(FastTex *u) {
         const uint64_t t0 = gx_now_ns();
         if (tx->pp != NULL) {
             gx_batch_flush(); /* a fila pode estar usando a copia antiga */
+            tx->ver = ++gx_tex_ver;
             free(tx->pp);
             tx->pp = NULL;
             free(tx->pf);
@@ -1912,6 +1913,7 @@ static int tex_prefilter_x(FastTex *u, int fine) {
         const uint64_t t0 = gx_now_ns();
         if (*PF != NULL) {
             gx_batch_flush();
+            tx->ver = ++gx_tex_ver;
             free(*PF);
             *PF = NULL;
             gx_tex_acct(-(int64_t)*PFB);
@@ -5860,10 +5862,61 @@ static __attribute__((constructor)) void jobs_alloc(void) {
     g_jobs = (GxJob *)m;
 }
 static int g_nJobs;
-static FastProg g_progs[PROG_CAP];
+static FastProg *g_progs; /* (fora dos dados do executavel, como g_jobs) */
 static int g_nProgs;
 static int g_pub;             /* quantos trabalhos ja estao completos (a auxiliar pode desenhar) */
-static uint32_t g_progGen; /* g_pipeGen do ultimo programa da fila */
+static uint32_t g_progGen; /* g_pipeGen do programa atual */
+static int g_progCur = -1;
+
+/* ---- programas guardados de um desenho para o outro (lote 319; opcao keep_materials) ----
+ * O programa do pixel de cada material era montado (fast_build, fused_check) e copiado (992 bytes) a cada troca de material:
+ * 264 vezes por desenho em Kakariko, e de um desenho para o outro os materiais sao quase todos os mesmos. Agora ele e montado
+ * direto no lugar e fica la: a assinatura do estado (struct PipeSig, sem o alvo) acha o programa de novo, e so o alvo (cor,
+ * profundidade, largura) e trocado. Ficam de fora da procura: texturas misturadas (premix: refeitas a cada desenho), texturas
+ * novas do pacote e recortes da Lente. Uma textura que saiu da cache, ou cuja copia com borda/filtro foi refeita, tem outro
+ * numero (GxTex.ver): o programa antigo nao e mais achado. Cheio (PROG_CAP), esvazia a fila e recomeca. */
+int gx_prog_keep = 1;
+#define PK_HASH 512
+typedef struct {
+    struct PipeSig s;
+    uint32_t ver[2];
+    unsigned batch; /* ultima fila que usou (o alvo so pode ser trocado fora dela) */
+    int16_t next;
+    uint8_t kind;   /* 1 = triangulo, 2 = retangulo (o recorte da Lente so existe nos retangulos) */
+} ProgKey;
+static ProgKey *g_pk;
+static __attribute__((constructor)) void progs_alloc(void) {
+    uint8_t *m = mmap(NULL, (sizeof(FastProg) + sizeof(ProgKey)) * PROG_CAP, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        fprintf(stderr, "sem memoria para os programas do desenho\n");
+        abort();
+    }
+    g_progs = (FastProg *)(void *)m;
+    g_pk = (ProgKey *)(void *)(m + sizeof(FastProg) * PROG_CAP);
+}
+static int16_t g_pkHead[PK_HASH];
+static uint32_t g_pkOpt; /* opcoes com que os programas foram montados */
+static unsigned g_pkHit, g_pkMiss; /* (log) */
+
+static void prog_reset(void) {
+    g_nProgs = 0;
+    g_progCur = -1;
+    memset(g_pkHead, 0xFF, sizeof g_pkHead);
+}
+
+/* opcoes que mudam o programa montado (o menu troca durante o jogo) */
+static uint32_t prog_opts(void) {
+    const int o[] = { gx_a0_skip, gx_agua_meia, gx_cc_alias, gx_cc_aprox, gx_cc_fold, gx_ceu_mistura, gx_corte, gx_dobra_comb,
+                      gx_filtro_exato_perto, gx_fused, gx_hd_filtro, gx_hd_perto, gx_hd_use, gx_mistura_desliza, gx_mistura_meia,
+                      gx_pontilhado, gx_recorte_meia, gx_tex_far, gx_tex_prefilter, gx_filtro_perto_fino, gx_rec, gx_fmemo,
+                      gx_tex_only_used, gx_prog_keep };
+    uint32_t h = 2166136261u;
+    unsigned i;
+    for (i = 0; i < sizeof o / sizeof o[0]; i++) {
+        h = (h ^ (uint32_t)o[i]) * 16777619u;
+    }
+    return h;
+}
 static struct {
     uintptr_t a, b;
 } g_tgt[8]; /* buffers escritos pela fila */
@@ -5886,6 +5939,10 @@ int gx_lin_pct(void) {
 #else
     return 0;
 #endif
+}
+int gx_keep_pct(void) {
+    const double n = (double)g_pkHit + g_pkMiss;
+    return n > 0 ? (int)(100.0 * g_pkHit / n + 0.5) : 0;
 }
 int gx_tiny_pct(void) {
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -5937,15 +5994,73 @@ static void batch_target(const uint8_t *p, size_t n) {
     g_nTgt++;
 }
 
+static int prog_find(void) {
+    const size_t n = offsetof(struct PipeSig, cimg);
+    const uint8_t kind = gx.drawKind == 'R' ? 2 : 1;
+    const uint32_t *w = (const uint32_t *)(const void *)&g_sig;
+    uint32_t h = kind, v[2];
+    FastProg *f;
+    unsigned i;
+    int k, p;
+    for (i = 0; i < n / 4; i++) {
+        h = ((h << 5 | h >> 27) ^ w[i]) * 0x9E3779B1u;
+    }
+    h = (h ^ h >> 15) & (PK_HASH - 1);
+    for (k = 0; k < 2; k++) {
+        v[k] = g_sig.tx[k] != NULL ? g_sig.tx[k]->ver : 0;
+    }
+    for (p = gx_prog_keep ? g_pkHead[h] : -1; p >= 0; p = g_pk[p].next) {
+        if (g_pk[p].kind != kind || g_pk[p].ver[0] != v[0] || g_pk[p].ver[1] != v[1] || memcmp(&g_pk[p].s, &g_sig, n) != 0) {
+            continue;
+        }
+        if (g_pk[p].s.cimg != g_sig.cimg || g_pk[p].s.zimg != g_sig.zimg || g_pk[p].s.cwidth != g_sig.cwidth) {
+            if (g_pk[p].batch == g_flushGen) {
+                continue; /* (a fila de agora usa este programa com outro alvo) */
+            }
+            f = &g_progs[p];
+            f->cimg = gx.cimg.addr;
+            f->zimg = gx.zimg;
+            f->cwidth = gx.cimg.width;
+            g_pk[p].s = g_sig;
+        }
+        g_pkHit++;
+        return p;
+    }
+    g_pkMiss++;
+    p = g_nProgs++; /* batch_reserve garantiu espaco */
+    f = &g_progs[p];
+    fast_build(f);
+    g_pk[p].s = g_sig;
+    g_pk[p].kind = kind;
+    for (k = 0; k < 2; k++) {
+        g_pk[p].ver[k] = g_sig.tx[k] != NULL ? g_sig.tx[k]->ver : 0; /* (fast_build pode ter refeito a copia com borda) */
+    }
+    if (g_premixTx == NULL && f->lskip == NULL && (gx.rtex[0] == NULL || (gx.rtex[0]->hd == NULL && !gx.rtex[0]->hdPend)) &&
+        (gx.rtex[1] == NULL || (gx.rtex[1]->hd == NULL && !gx.rtex[1]->hdPend))) {
+        g_pk[p].next = g_pkHead[h];
+        g_pkHead[h] = (int16_t)p;
+    }
+    return p;
+}
+
+/* comeco de um desenho */
+void gx_prog_begin(void) {
+    const uint32_t h = prog_opts() | 1u;
+    if (h != g_pkOpt || g_nProgs > PROG_CAP * 3 / 4) {
+        /* (perto de cheio, recomeca aqui: no meio do desenho teria de esperar a fila) */
+        gx_batch_flush();
+        prog_reset();
+        g_pkOpt = h;
+    }
+}
+
 static int cur_prog(void) {
-    if (g_fp.gen != g_pipeGen) {
-        fast_build();
+    if (g_progCur < 0 || g_progGen != g_pipeGen) {
+        g_progCur = prog_find();
+        g_progGen = g_pipeGen;
     }
-    if (g_nProgs == 0 || g_progGen != g_fp.gen) {
-        g_progs[g_nProgs++] = g_fp; /* batch_reserve garantiu espaco */
-        g_progGen = g_fp.gen;
-    }
-    return g_nProgs - 1;
+    g_pk[g_progCur].batch = g_flushGen;
+    return g_progCur;
 }
 
 static void batch_start(void);
@@ -6026,8 +6141,12 @@ static void run_close(void) {
 
 /* garante lugar para 2 trabalhos (o 2o para um eventual JOB_BGEND) e 1 programa */
 static void batch_reserve(void) {
-    if (g_nJobs >= JOB_CAP - 2 || g_nProgs >= PROG_CAP) {
+    if (g_nJobs >= JOB_CAP - 2) {
         gx_batch_flush();
+    }
+    if (g_nProgs >= PROG_CAP) {
+        gx_batch_flush();
+        prog_reset();
     }
 }
 
@@ -7283,7 +7402,7 @@ static void med_draw_tri(const GxVtx *a, const GxVtx *b, const GxVtx *c) {
     }
     k = px == 0 ? 0 : px <= 16 ? 1 : px <= 64 ? 2 : px <= 256 ? 3 : px <= 1024 ? 4 : px <= 4096 ? 5 : 6;
     g_medCur = k;
-    novo = g_fp.gen != g_pipeGen || g_nProgs == 0 || g_progGen != g_pipeGen; /* (o 1o de cada estado monta o programa) */
+    novo = g_progCur < 0 || g_progGen != g_pipeGen; /* (o 1o de cada estado monta o programa) */
     cl0 = g_medClose;
     t3 = fast_now_ns();
     batch_tri(P, G);
@@ -7541,6 +7660,5 @@ void gx_batch_flush(void) {
         }
     }
     g_nJobs = 0;
-    g_nProgs = 0;
     g_nTgt = 0;
 }

@@ -446,6 +446,7 @@ static uint64_t tile_key(const GxTile *tl, int tw, int th, int tt) {
     return h;
 }
 
+uint32_t gx_tex_ver;
 static GxTex *tex_decode(const GxTile *tl, int tw, int th, uint64_t key, int tt) {
     int dw = tl->masks ? (1 << tl->masks) : tw;
     int dh = tl->maskt ? (1 << tl->maskt) : th;
@@ -467,6 +468,7 @@ static GxTex *tex_decode(const GxTile *tl, int tw, int th, uint64_t key, int tt)
         return NULL;
     }
     tx->solid = solid;
+    tx->ver = ++gx_tex_ver;
     tx->w = dw;
     tx->h = dh;
     tx->clipw = tw < dw ? tw : dw;
@@ -685,14 +687,28 @@ GxTex *gx_tex_get(int ti) {
 }
 
 /* chamado antes de cada primitiva: refaz as texturas se algo mudou */
-void gx_tex_resolve(void) {
+/* quais (bit 0 = TEXEL0, bit 1 = TEXEL1) (lote 319): reconhecer uma textura le todos os bytes dela na TMEM, e a maioria dos
+ * materiais so usa uma; a outra era reconhecida a toa em cada carga (Kakariko: 829 leituras por desenho, 1,3 MB) */
+int gx_tex_only_used = 1; /* opcao textures_used_only */
+void gx_tex_resolve_which(int which) {
+    static int have;
+    int k;
     if (gx.texDirty) {
-        int t0 = gx.texTile & 7;
         g_stamp++;
-        gx.rtex[0] = gx_tex_get(t0);
-        gx.rtex[1] = gx_tex_get((t0 + 1) & 7);
+        gx.rtex[0] = gx.rtex[1] = NULL;
+        have = 0;
         gx.texDirty = 0;
     }
+    for (k = 0; k < 2; k++) {
+        if ((which & ~have) >> k & 1) {
+            gx.rtex[k] = gx_tex_get((gx.texTile + k) & 7);
+            have |= 1 << k;
+        }
+    }
+}
+
+void gx_tex_resolve(void) {
+    gx_tex_resolve_which(3);
 }
 
 /* ------------------------------------------------------------------ cargas */
