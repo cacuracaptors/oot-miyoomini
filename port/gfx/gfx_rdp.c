@@ -156,6 +156,26 @@ static void tex_free(GxTex *t) {
     free(t->pf4);
     free(t);
 }
+/* lote 316: a textura que sai da cache e guardada ate a fila do desenho acabar, em vez de parar tudo para esvaziar a fila
+ * (cada espada na pedra, com o clarao de 8 imagens, parava o desenho 1 ou 2 vezes). So com 32 guardadas na mesma fila
+ * ainda espera */
+#define TEX_RETIRE 32
+static GxTex *g_ret[TEX_RETIRE];
+static unsigned g_retGen[TEX_RETIRE];
+static int g_retI;
+extern unsigned gx_flush_gen(void); /* gfx_fast.inc: quantas filas ja acabaram */
+static void tex_retire(GxTex *t) {
+    GxTex *old = g_ret[g_retI];
+    if (old != NULL) {
+        if (g_retGen[g_retI] == gx_flush_gen()) {
+            gx_batch_flush();
+        }
+        tex_free(old);
+    }
+    g_ret[g_retI] = t;
+    g_retGen[g_retI] = gx_flush_gen();
+    g_retI = (g_retI + 1) % TEX_RETIRE;
+}
 static uint32_t g_epoch = 1; /* muda sempre que alguma textura sai da cache (invalida g_memo) */
 /* textura nova que estava sendo carregada em segundo plano: pendura quando ficar pronta */
 static inline void hd_poll(GxTex *t) {
@@ -612,11 +632,10 @@ GxTex *gx_tex_get(int ti) {
         if (best < 0) {
             break;
         }
-        gx_batch_flush(); /* a fila pode usar a textura que vai sair */
         g_cacheBytes -= tex_bytes(g_cache[best]);
         g_epoch++;
         hint_drop(g_cache[best]);
-        tex_free(g_cache[best]);
+        tex_retire(g_cache[best]); /* (a fila pode estar usando) */
         g_cache[best] = g_cache[--g_ncache];
     }
     {
@@ -656,9 +675,8 @@ GxTex *gx_tex_get(int ti) {
         static GxTex *spill[2];
         static int sp;
         if (spill[sp] != NULL) {
-            gx_batch_flush();
             g_epoch++;
-            tex_free(spill[sp]);
+            tex_retire(spill[sp]);
         }
         spill[sp] = tx;
         sp ^= 1;

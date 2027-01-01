@@ -624,6 +624,9 @@ static GxTex *g_pmRetire[PREMIX_RETIRE];
 static unsigned g_pmRetGen[PREMIX_RETIRE];
 static int g_pmRi;
 static unsigned g_flushGen; /* conta as filas desenhadas (gx_batch_flush) */
+unsigned gx_flush_gen(void) {
+    return g_flushGen;
+}
 static void premix_retire(GxTex *m) {
     GxTex *old = g_pmRetire[g_pmRi];
     if (old != NULL) {

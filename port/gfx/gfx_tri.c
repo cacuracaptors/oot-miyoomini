@@ -1240,6 +1240,25 @@ static int tri_setup(const TriRaw *R, GxPrim *P, TriEdges *G) {
     if (fabsf(area) < 1.0f / 64.0f) {
         return 0;
     }
+    ymin = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    ymax = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    G->ys = gx_ceili(ymin - 0.5f);
+    G->ye = gx_ceili(ymax - 0.5f) - 1;
+    if (G->ys < R->scY0) G->ys = R->scY0;
+    if (G->ye > R->scY1 - 1) G->ye = R->scY1 - 1;
+    if (G->ye > R->maxY) G->ye = R->maxY;
+    if (G->ys > G->ye) {
+        return 0;
+    }
+    {
+        /* (lote 316) fino demais para cobrir o centro de algum ponto, em qualquer linha: sai antes das contas dos
+         * gradientes. Nas cenas com personagens, ~1 em cada 8 triangulos */
+        const float xmin = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+        const float xmax = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+        if (gx_ceili(xmin - 0.5f) >= gx_ceili(xmax - 0.5f)) {
+            return 0;
+        }
+    }
     inv = 1.0f / area;
 
     /* (todos os campos sao preenchidos abaixo: sem zerar antes) */
@@ -1324,13 +1343,6 @@ static int tri_setup(const TriRaw *R, GxPrim *P, TriEdges *G) {
         }
         G->ymid = py[ib];
     }
-    ymin = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
-    ymax = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
-    G->ys = gx_ceili(ymin - 0.5f);
-    G->ye = gx_ceili(ymax - 0.5f) - 1;
-    if (G->ys < R->scY0) G->ys = R->scY0;
-    if (G->ye > R->scY1 - 1) G->ye = R->scY1 - 1;
-    if (G->ye > R->maxY) G->ye = R->maxY;
     G->sx0 = R->scX0;
     G->sx1 = R->scX1 - 1;
     if (G->sx1 > R->cwidth - 1) G->sx1 = R->cwidth - 1;
