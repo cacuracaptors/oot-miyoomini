@@ -2979,7 +2979,10 @@ static void fused_check(FastProg *f) {
     if (ok && (f->fblm == BLM_COR || f->fblm == BLM_NEBLINA) && !f->needMem && !f->ac && f->fnsh && f->needShade[0] &&
         f->needShade[1] && f->needShade[2] && (f->needShade[3] || f->fblm == BLM_COR) && f->useT[0]) {
         if (f->kern == KERN_T0_SH_K && !f->useT[1]) {
-            f->rec = !f->cvgXAlpha ? REC_T0_SH_K : f->kAcls == KA_T0A ? REC_T0_SH_KA : REC_NENHUMA;
+            /* (lote 315: recorte pelo alfa com alfa sempre 255 = sem recorte: roupa e rosto de personagens, Epona) */
+            f->rec = !f->cvgXAlpha || (f->kAcls == KA_R && f->nfopsA == 0 && f->fcc[3] == V_ONE) ? REC_T0_SH_K
+                     : f->kAcls == KA_T0A                                                       ? REC_T0_SH_KA
+                                                                                                : REC_NENHUMA;
         } else if (f->kern == KERN_LERP_TT_SH && f->useT[1] && !f->cvgXAlpha) {
             f->rec = REC_LERP_SH;
         } else if (f->kern == KERN_T0_SH && !f->useT[1] && !f->cvgXAlpha) {
