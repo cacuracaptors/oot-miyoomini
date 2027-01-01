@@ -3674,6 +3674,9 @@ patch_file("src/code/z_play.c", [
      "                Scene_Draw(this);\n"),
 ])
 patch_file("src/overlays/actors/ovl_Bg_Haka_Megane/z_bg_haka_megane.c", [
+    ("paredes falsas antes da sala: gfx.h",
+     '#include "z_bg_haka_megane.h"\n',
+     '#include "z_bg_haka_megane.h"\n#include "gfx.h" /* port */\n'),
     ("paredes falsas antes da sala: funcao",
      "void BgHakaMegane_Draw(Actor* thisx, PlayState* play) {\n    UNUSED",
      "Gfx* port_wall_slot[4]; /* port: ver z_play.c */\n\n"
