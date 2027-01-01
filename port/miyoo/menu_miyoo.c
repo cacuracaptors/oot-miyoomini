@@ -63,7 +63,7 @@ typedef struct {
 
 static const Item k_items[] = {
     RR(TAB_GENERAL, "language", "Language (restarts the game)", "Idioma (reinicia o jogo)", 0, 6, 1),
-    RR(TAB_GENERAL, "cpu_clock", "CPU clock (MHz, restarts)", "Clock da CPU (MHz, reinicia)", 1200, 1800, 100),
+    RR(TAB_GENERAL, "cpu_speed", "CPU clock (MHz, restarts)", "Clock da CPU (MHz, reinicia)", 1200, 1800, 100),
     R(TAB_GENERAL, "autosave", "Autosave (minutes)", "Salvar sozinho (minutos)", 0, 30, 1),
     R(TAB_GENERAL, "menu_theme", "Menu colors", "Cores do menu", 0, 1, 1),
     R(TAB_GENERAL, "text_speed", "Text speed", "Velocidade do texto", 1, 5, 1),
@@ -827,6 +827,10 @@ static void change(const Item* it, int dir) {
         if (x == sys) {
             x = -1;
         }
+    } else if (!strcmp(it->name, "cpu_speed")) {
+        /* 0 = automatico: vem antes do menor clock fixo, e a volta nas pontas passa por ele */
+        x = (*v < it->min ? it->min - it->step : *v) + dir * it->step;
+        x = x < it->min - it->step ? it->max : x > it->max || x < it->min ? 0 : x;
     } else if (it->min == 0 && it->max == 1) {
         x = !*v;
     } else {
@@ -1724,6 +1728,9 @@ static int draw_value(const Item* it, int y, int isSel) {
         static const char* const pt[7] = { "Inglês", "Português", "Japonês", "Alemão", "Francês", "Italiano", "Espanhol" };
         const int k = v < 0 || v > 6 ? 0 : v;
         nm = lang() == 1 ? pt[k] : tr(en[k], en[k]);
+    }
+    if (!strcmp(it->name, "cpu_speed") && v < it->min) {
+        nm = "Auto";
     }
     if (nm != NULL) {
         /* escolha com nome: pilula com setinhas */

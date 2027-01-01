@@ -222,7 +222,10 @@ extern int port_opt_perf_trace; /* port/perf_trace.c */            /* port/gfx/g
 extern int gx_hr_max_opt, gx_hr_alvo, gx_hr_texto, gx_retro, gx_retro_forca, gx_retro_tv; /* port/gfx/gfx_hires.c: resolucao maior (dinamica) */
 int port_opt_nucleos_fixos = 1;  /* desenho no nucleo 0, auxiliar do desenho no 1 */
 extern int port_opt_clock_auto, port_opt_clock_min; /* clock_auto.c */
-int port_opt_clock = 1600;          /* MHz da CPU ao abrir o jogo (0 = o que o sistema deixar, 1200) */
+/* clock da CPU (lote 322). cpu_speed: 0 = automatico (padrao), N = fixo. O nome e novo de proposito: a opcao de antes
+ * (cpu_clock) deixa de ser lida, e quem atualiza passa para o automatico (pedido do Regis, 01/01/2027) */
+int port_opt_mhz = 0;
+int port_opt_clock = 1600;          /* MHz pedidos ao abrir o jogo: o fixo escolhido, ou o teto do automatico (clock_apply) */
 int port_opt_clock_guard = 1; /* 1 = se o clock da CPU cair sozinho durante o jogo, pede de novo (a cada 10 s) */
 extern int gx_agua_meia, gx_mistura_meia, gx_amp_meia, gx_transp_meia, gx_ceu_meia, gx_recorte_meia; /* gfx_fast.inc: texturas em meia resolucao (lote 247) */
 extern int gx_mistura_desliza;           /* gfx_fast.inc: texturas que deslizam pre-misturadas (lote 183) */
@@ -256,12 +259,10 @@ static const struct {
       "1 = 30 frames per second on screen (draws in-between frames; game speed does not change), 0 = 20 fps like the original" },
     { "General", "frame_rate_steps", "quadros_degraus", &port_opt_degraus,
       "1 = in heavy scenes the frame rate drops in steps (30, 26, 25, 24... down to 20 fps) instead of going straight to 20; 0 = only 30 or 20" },
-    { "General", "cpu_clock", "clock", &port_opt_clock,
-      "CPU MHz set when the game starts (e.g. 1500 = overclock; runs hotter and uses more battery); 0 = system default (1200). Default: 1800 on the Miyoo Mini Plus, 1600 on the other devices (Mini, Mini v4, Mini Flip)" },
-    { "General", "auto_clock", "", &port_opt_clock_auto,
-      "1 = automatic CPU clock: cpu_clock is the highest it may use; when the picture is at full resolution with time to spare it goes down in steps of 100 MHz (cooler, less battery), and it goes back up before the picture loses resolution. 0 = always cpu_clock" },
+    { "General", "cpu_speed", "", &port_opt_mhz,
+      "CPU clock: 0 = automatic (default): up to 1800 MHz on the Miyoo Mini Plus and 1600 on the other devices (Mini, Mini v4, Mini Flip) while the game needs it, and less in light scenes (cooler, less battery); N = always N MHz (1200 = the system's own). Restart to change" },
     { "Performance", "auto_clock_min", "", &port_opt_clock_min,
-      "with auto_clock: the lowest CPU clock, in MHz (1200 = the system's own)" },
+      "with the automatic CPU clock (cpu_speed = 0): the lowest it may go, in MHz (1200 = the system's own)" },
     { "Performance", "clock_guard", "", &port_opt_clock_guard,
       "1 = if the CPU clock falls back by itself during the game (something in the system resets it), it is set again (checked every 10 s); 0 = off" },
     { "General", "menu_theme", "", &port_opt_menu_theme,
@@ -884,8 +885,7 @@ static const struct {
     { "language", 0 },
     { "frame_interpolation", 1 },
     { "frame_rate_steps", 1 },
-    { "cpu_clock", 1800 },
-    { "auto_clock", 1 },
+    { "cpu_speed", 0 },
     { "auto_clock_min", 1200 },
     { "clock_guard", 1 },
     { "menu_theme", 1 },
@@ -1190,12 +1190,17 @@ static int default_clock(void) {
 #endif
 }
 
+/* cpu_speed -> o clock pedido ao abrir e se o automatico manda (clock_auto.c). So ao abrir: no menu a troca reinicia */
+static void clock_apply(void) {
+    port_opt_clock_auto = port_opt_mhz < 400;
+    port_opt_clock = port_opt_clock_auto ? default_clock() : port_opt_mhz > 1800 ? 1800 : port_opt_mhz;
+}
+
 void port_options_load(const char* path) {
     int i;
     /* padrao do jogo (o programa de testes oot_replay continua com o filtro exato): filtro leve, aprovado */
     gx_tex_prefilter = 1;
     apply_padrao();
-    port_opt_clock = default_clock(); /* (depende do aparelho; o options.txt, se tiver, vale por cima) */
     for (i = 0; i < NOPTS; i++) {
         g_def[i] = *k_opts[i].var;
     }
@@ -1225,6 +1230,7 @@ void port_options_load(const char* path) {
     }
     write_default(path); /* reescreve com os valores lidos: opcoes novas aparecem no arquivo */
     env_overrides();
+    clock_apply();
     {
         extern void gx_hr_sync_opts(void); /* gfx_hires.c: resolucao em uso (filtro retro) */
         gx_hr_sync_opts();

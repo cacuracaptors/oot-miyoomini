@@ -1,8 +1,8 @@
 /*
- * clock_auto.c -- clock automatico da CPU (opcao auto_clock; lote 309).
+ * clock_auto.c -- clock automatico da CPU (opcao cpu_speed = 0; lote 309).
  *
- * A ideia e do Regis: a imagem na resolucao maxima pelo maior tempo possivel, e menos MHz quando sobra tempo. O teto e a
- * opcao cpu_clock (1800 no Mini Plus, 1600 nos outros) e o piso auto_clock_min (1200, o do sistema), de 100 em 100:
+ * A ideia e do Regis: a imagem na resolucao maxima pelo maior tempo possivel, e menos MHz quando sobra tempo. O teto e o
+ * do aparelho (1800 no Mini Plus, 1600 nos outros) e o piso auto_clock_min (1200, o do sistema), de 100 em 100:
  *  - um desenho apertado sobe o clock na hora, antes de a resolucao dinamica tirar pontos (gx_hr_pass_end);
  *  - com a imagem abaixo da maxima o clock e sempre o teto;
  *  - desce quando, com a imagem na maxima, os desenhos dos ultimos segundos ainda caberiam com folga num clock menor.
