@@ -124,8 +124,6 @@ typedef struct {
     FastTex t[2];
     SampFn samp[2];
     SampNFn sampn[2];
-    SampNFn sampb[2];           /* o sampn quando le a textura direto (sem tabela): so esse tem versao em linha reta */
-    SampLFn sampl[2][2];        /* [textura][meia resolucao] ver sampl_tpl */
     /* textura nova lida pelo texel mais proximo (hdPoint): versao com filtro leve para triangulos em que ela
      * aparece ampliada (perto da camera); NULL = nenhuma. Ver hd_close. */
     FastTex tF[2];
@@ -219,6 +217,12 @@ typedef struct {
     int covW, covR; /* fundo adiado: marcar os pixels escritos / desenhar so onde nada escreveu */
     int hdF;        /* trabalho com a textura nova ampliada: usa a versao com filtro (tF/sampnF) */
     int far;        /* (far_texture_filter) triangulo longe da camera: textura sem filtro (tP/sampnP) */
+    /* (lote 313) leitura em linha reta (sampl_tpl) das texturas deste trabalho: ver lin_setup */
+    const void *lProg;
+    uint32_t lGen;
+    int lKey, lOk;
+    const FastTex *lT[2];
+    SampLFn lF[2][2]; /* [textura][meia resolucao] */
     FastTex tP[2];  /* (far_texture_filter) a textura do triangulo longe, feita uma vez por trabalho (far_job) */
     const uint8_t *own; /* dono de cada par de linhas (NULL = g_own); muda quando a principal pega linhas */
     /* medicao (opcao hidden_stats): grupos de 8 pixels que passaram pelo teste de z / que sobraram vivos, e a soma
@@ -2103,8 +2107,9 @@ static inline __attribute__((always_inline)) void sampl_ends(const float *E, int
 }
 static inline __attribute__((always_inline)) void sampl_tpl(const FastTex *u, const float *ES, const float *ET, const uint8_t *live,
                                                             int ng, int nl, uint32_t *restrict out, const int cS, const int cT,
-                                                            const int bil, const int HALF) {
-    const uint32x4_t vpp = vdupq_n_u32((uint32_t)(uintptr_t)u->pp);
+                                                            const int MODO, const int HALF) {
+    const int bil = MODO == 1, PFS = MODO >= 2 ? MODO - 1 : 1;
+    const uint32x4_t vpp = vdupq_n_u32((uint32_t)(uintptr_t)(MODO >= 2 ? u->pf : u->pp));
     const int16x8_t mS = vdupq_n_s16((int16_t)(cS ? u->pcS : u->pmS)), mT = vdupq_n_s16((int16_t)(cT ? u->pcT : u->pmT));
     const int16x8_t m1 = vdupq_n_s16(-1), org = vdupq_n_s16((int16_t)(u->pw + 1)), kl = vld1q_s16(HALF ? k_lin4 : k_lin8);
     const int pw4 = u->pw * 4;
@@ -2134,6 +2139,15 @@ static inline __attribute__((always_inline)) void sampl_tpl(const FastTex *u, co
         b = vshrq_n_s16(t, 5);
         a = cS ? vminq_s16(vmaxq_s16(a, m1), mS) : vandq_s16(a, mS);
         b = cT ? vminq_s16(vmaxq_s16(b, m1), mT) : vandq_s16(b, mT);
+        if (MODO >= 2) {
+            /* tabela do filtro pronta (sampf_tpl): N x N celulas por texel; a linha vezes a largura passa de 16 bits */
+            const int16x8_t um = vdupq_n_s16(1);
+            const uint16x8_t x = vreinterpretq_u16_s16(vsliq_n_s16(vshrq_n_s16(vshlq_n_s16(s, 11), 16 - PFS), vaddq_s16(a, um), PFS));
+            const uint16x8_t y = vreinterpretq_u16_s16(vsliq_n_s16(vshrq_n_s16(vshlq_n_s16(t, 11), 16 - PFS), vaddq_s16(b, um), PFS));
+            const uint16_t w = (uint16_t)u->pfw;
+            gather8(vaddq_u32(vpp, vshlq_n_u32(vmlal_n_u16(vmovl_u16(vget_low_u16(x)), vget_low_u16(y), w), 2)),
+                    vaddq_u32(vpp, vshlq_n_u32(vmlal_n_u16(vmovl_u16(vget_high_u16(x)), vget_high_u16(y), w), 2)), o);
+        } else {
         ix = vreinterpretq_u16_s16(vmlaq_n_s16(vaddq_s16(a, org), b, (int16_t)pw));
         if (!bil) {
             gather8(vaddq_u32(vpp, vshll_n_u16(vget_low_u16(ix), 2)), vaddq_u32(vpp, vshll_n_u16(vget_high_u16(ix), 2)), o);
@@ -2157,6 +2171,7 @@ static inline __attribute__((always_inline)) void sampl_tpl(const FastTex *u, co
                                      : "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", "d24", "d25", "memory");
             }
         }
+        }
         if (HALF) {
             const uint32x4_t v = vld1q_u32(tmp);
             const uint32x4x2_t z = vzipq_u32(v, v);
@@ -2177,10 +2192,11 @@ static inline __attribute__((always_inline)) void sampl_tpl(const FastTex *u, co
         sampl_tpl(u, ES, ET, live, ng, nl, out, cs, ct, bl, hf);                                                          \
     }
 #define SLFN4(bl, hf) SLFN(bl, hf, 0, 0) SLFN(bl, hf, 0, 1) SLFN(bl, hf, 1, 0) SLFN(bl, hf, 1, 1)
-SLFN4(0, 0) SLFN4(0, 1) SLFN4(1, 0) SLFN4(1, 1)
+SLFN4(0, 0) SLFN4(0, 1) SLFN4(1, 0) SLFN4(1, 1) SLFN4(2, 0) SLFN4(2, 1) SLFN4(3, 0) SLFN4(3, 1) SLFN4(4, 0) SLFN4(4, 1)
 #define SLTB(bl, hf) { { sampl_##bl##hf##00, sampl_##bl##hf##01 }, { sampl_##bl##hf##10, sampl_##bl##hf##11 } }
-/* [filtro][meia][S preso][T preso] */
-static const SampLFn g_sampl[2][2][2][2] = { { SLTB(0, 0), SLTB(0, 1) }, { SLTB(1, 0), SLTB(1, 1) } };
+/* [0 = sem filtro, 1 = filtro exato, 2 a 4 = tabela de 2x2, 4x4, 8x8][meia][S preso][T preso] */
+static const SampLFn g_sampl[5][2][2][2] = { { SLTB(0, 0), SLTB(0, 1) }, { SLTB(1, 0), SLTB(1, 1) }, { SLTB(2, 0), SLTB(2, 1) },
+                                             { SLTB(3, 0), SLTB(3, 1) }, { SLTB(4, 0), SLTB(4, 1) } };
 
 /* amostra 8*ng pixels pelo filtro pre-calculado: celula = N * (texel + 1) + (fracao >> (5 - pfs)) */
 static inline __attribute__((always_inline)) void sampf_tpl(const FastTex *u, const float *restrict S,
@@ -2810,7 +2826,7 @@ static void fused_check(FastProg *f) {
     }
     f->pfLate = 0;
     for (k = 0; k < 2; k++) {
-        f->sampn[k] = f->sampb[k] = NULL;
+        f->sampn[k] = NULL;
         f->sampnF[k] = NULL;
         f->sampnP[k] = NULL;
         f->fExact[k] = 0;
@@ -2825,17 +2841,6 @@ static void fused_check(FastProg *f) {
                 ok = 0;
             } else {
                 f->sampn[k] = g_sampn[f->bilerp && !f->t[k].hdPoint ? 1 : 0][f->t[k].modeS == 2][f->t[k].modeT == 2];
-                {
-                    /* (a versao em linha reta faz as contas em 16 bits: textura ate 1023 pontos de lado e 64 mil no total) */
-                    const FastTex *const u = &f->t[k];
-                    const int cS = u->modeS == 2, cT = u->modeT == 2;
-                    const int mS = cS ? u->pcS : u->pmS, mT = cT ? u->pcT : u->pmT, b = f->bilerp && !u->hdPoint ? 1 : 0;
-                    if (mS < 1023 && mT < 1023 && (mT + 2) * u->pw < 65536) {
-                        f->sampb[k] = f->sampn[k];
-                        f->sampl[k][0] = g_sampl[b][0][cS][cT];
-                        f->sampl[k][1] = g_sampl[b][1][cS][cT];
-                    }
-                }
                 /* a agua e outras misturas que deslizam sao refeitas a cada desenho, e a tabela do filtro delas tambem
                  * (lago Hylia: 0,8 ms por desenho). Longe da camera a textura sai sem filtro e de perto com a tabela 4x4:
                  * a tabela principal so e feita se algum triangulo precisar (pfLate, em hd_close) */
@@ -4368,6 +4373,7 @@ static inline __attribute__((always_inline)) void rec_run(const SpanCtx *sc, int
 }
 
 /* o que vale para o triangulo (ou retangulo) inteiro; devolve o tipo de teste de profundidade */
+static void lin_setup(FastCtx *ctx, const FastProg *f);
 static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const GxPrim *p, const FastProg *f, FastCtx *ctx) {
     uint8x8_t *const R = ctx->R;
     const int zsel = !(p->useZ && f->zimg != NULL) ? 0 : !f->zcmp ? 1 : !f->zdec ? 2 : 3;
@@ -4375,6 +4381,9 @@ static inline __attribute__((always_inline)) int span_setup(SpanCtx *sc, const G
     sc->p = p;
     sc->f = f;
     sc->ctx = ctx;
+    if (ctx->lProg != (const void *)f || ctx->lGen != f->gen || ctx->lKey != ((ctx->far ? 1 : 0) | (ctx->hdF ? 2 : 0))) {
+        lin_setup(ctx, f);
+    }
     sc->qOne = p->fdx[2] == 0.0f && p->fdy[2] == 0.0f && p->f0[2] == 1.0f;
     sc->zw = zsel != 0 && f->zupd;
     sc->dth = vdup_n_u8(0);
@@ -4522,6 +4531,52 @@ static inline __attribute__((always_inline)) int span_magnified1(const GxPrim *p
     return 1;
 }
 
+/* lote 313: qual leitura vale para este trabalho (longe: sem filtro; perto: filtro exato; senao, a tabela), como nos ifs de
+ * span_line_tpl, e a versao em linha reta dela. Refeito so quando muda o programa ou a distancia */
+static __attribute__((noinline)) void lin_setup(FastCtx *ctx, const FastProg *f) {
+    int k, m;
+    ctx->lProg = f;
+    ctx->lGen = f->gen;
+    ctx->lKey = (ctx->far ? 1 : 0) | (ctx->hdF ? 2 : 0);
+    ctx->lOk = 0;
+    for (k = 0; k < 2; k++) {
+        const FastTex *u = &f->t[k];
+        SampNFn fn = f->sampn[k];
+        int cS, cT, mS, mT;
+        if (!f->useT[k]) {
+            continue;
+        }
+        if (ctx->far && f->sampnP[k] != NULL) {
+            u = &ctx->tP[k];
+            fn = f->sampnP[k];
+        } else if (ctx->hdF && f->sampnF[k] != NULL) {
+            u = &f->tF[k];
+            fn = f->sampnF[k];
+        }
+        if (fn == NULL) {
+            return;
+        }
+        cS = u->modeS == 2;
+        cT = u->modeT == 2;
+        for (m = 0; m < 5; m++) {
+            if (fn == (m < 2 ? g_sampn[m][cS][cT] : g_sampf[m - 1][cS][cT])) {
+                break;
+            }
+        }
+        /* (contas em 16 bits: textura ate 1023 pontos de lado e, sem tabela, 64 mil no total) */
+        mS = cS ? u->pcS : u->pmS;
+        mT = cT ? u->pcT : u->pmT;
+        if (m == 5 || mS >= 1023 || mT >= 1023 || (m < 2 && (mT + 2) * u->pw >= 65536) ||
+            (m >= 2 && ((((mS + 2) | (mT + 2)) << (m - 1)) >= 32768 || u->pfw >= 65536))) {
+            return;
+        }
+        ctx->lT[k] = u;
+        ctx->lF[k][0] = g_sampl[m][0][cS][cT];
+        ctx->lF[k][1] = g_sampl[m][1][cS][cT];
+    }
+    ctx->lOk = 1;
+}
+
 /* uma linha. FOG0: a neblina e zero na linha toda (so GS = BLM_NEBLINA). NOVO: chamado por triangulo inteiro */
 static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, const int zsel, int y, int xs, int xe,
                                                                 const int fog0, const int GS, const int NCH, const int NOVO) {
@@ -4543,10 +4598,7 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
                      p->hasTex && !gx_fast_exact;
     /* lote 312: as texturas em linha reta a cada 8 pixels? So se o w muda pouco no grupo: com 1/12, o desvio no meio dele
      * fica abaixo de 1/6 de pixel */
-    int lin = gx_tex_lin && p->hasTex && !gx_fast_exact && (!useT0 || (f->sampb[0] != NULL && f->sampb[0] == f->sampn[0])) &&
-              (!useT1 || (f->sampb[1] != NULL && f->sampb[1] == f->sampn[1])) &&
-              !(ctx->far && ((useT0 && f->sampnP[0] != NULL) || (useT1 && f->sampnP[1] != NULL))) &&
-              !(ctx->hdF && ((useT0 && f->sampnF[0] != NULL) || (useT1 && f->sampnF[1] != NULL)));
+    int lin = gx_tex_lin && p->hasTex && !gx_fast_exact && ctx->lOk;
     if (lin && !sc->qOne) {
         const float q0 = sc->rowF[2] + p->fdx[2] * ((float)xs - p->fx0), q1 = q0 + p->fdx[2] * (float)(((xe - xs) & ~7) + 9);
         const float dq = fabsf(p->fdx[2]) * (8.0f * 12.0f);
@@ -4625,10 +4677,10 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             }
             ctx->mQ += (uint32_t)nl;
             if (useT0) {
-                f->sampl[0][half](&f->t[0], ES, ET, live, ng, nl, txb[0]);
+                ctx->lF[0][half](ctx->lT[0], ES, ET, live, ng, nl, txb[0]);
             }
             if (useT1) {
-                f->sampl[1][half](&f->t[1], ES, ET, live, ng, nl, txb[1]);
+                ctx->lF[1][half](ctx->lT[1], ES, ET, live, ng, nl, txb[1]);
             }
         } else if (half) {
             /* meia resolucao: 4 pontos de textura por grupo, cada um vale para 2 pixels vizinhos */
