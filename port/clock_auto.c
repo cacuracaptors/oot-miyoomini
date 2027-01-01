@@ -105,6 +105,11 @@ static double go(int mhz) {
     return (double)old / (double)mhz;
 }
 
+/* clock de agora, MHz */
+int port_clk_mhz(void) {
+    return g_cur != 0 ? g_cur : port_opt_clock;
+}
+
 /* fim de um desenho (thread do desenho): ms deste, media prevista (ema), 2 seguidos bem acima do alvo (spike), topo = a
  * imagem esta na resolucao maxima, alvo em ms. Devolve o fator pelo qual o tempo dos desenhos muda (1 = nada) */
 double port_clk_draw(double ms, double ema, int spike, int topo, double alvo) {

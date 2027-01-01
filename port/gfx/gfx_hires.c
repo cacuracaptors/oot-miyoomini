@@ -35,7 +35,27 @@ int gx_retro_tv = 1; /* opcao retro_filter_tv: cantos arredondados e bordas escu
 int gx_hr_alvo = 30;       /* opcao resolucao_alvo: ms por desenho que a resolucao dinamica tenta nao passar */
 int gx_hr_fixo;            /* 1 = sempre o tamanho maximo (teste no PC) */
 int gx_hr_ctl2 = 2;        /* opcao controle_resolucao: 1 = como antes; 2 = previsao por pixel (gx_hr_pass_end) */
-double gx_hr_fixo_ms = 3.0; /* parte do desenho que nao depende da resolucao (vertices, comandos), ms */
+/* parte do desenho que nao depende da resolucao (vertices, comandos, preparo dos triangulos), em ms; opcao fixed_draw_ms.
+ * 0 = pelo numero de triangulos (lote 318). Medido no Mini Plus a 1800 MHz com a mesma jogada presa em 640 e em 352 (vila,
+ * Kakariko, Poco; 2452 pares de desenhos): media 10 ms, ~4 + 0,0045 por triangulo desenhado. Era suposto 3 em qualquer
+ * lugar: o controle previa 16 a 18 ms a mais do que o real para voltar de 352 a 640 */
+int gx_hr_fixo_ms = 0;
+extern int port_clk_mhz(void) __attribute__((weak)); /* clock_auto.c: clock de agora */
+
+static double hr_fixo(double ms) {
+    double f;
+    if (gx_hr_fixo_ms > 0) {
+        return gx_hr_fixo_ms;
+    }
+    f = 4.0 + 0.0045 * (double)gx.nTriDrawn;
+    if (&port_clk_mhz != NULL) {
+        const int m = port_clk_mhz();
+        if (m >= 600 && m < 1800) {
+            f *= 1800.0 / m;
+        }
+    }
+    return f < ms * 0.75 ? f : ms * 0.75;
+}
 
 /* degraus de 32 pixels de largura (cerca de 10% de pixels cada): com degraus grandes (640, 560, 480, 400)
  * o desenho ficava bem abaixo do alvo (o degrau de cima nao cabia) e os nucleos sobravam */
@@ -983,7 +1003,7 @@ void gx_hr_pass_end(double ms) {
          * degrau mais alto previsto ate 0,92 do alvo depois de 10 desenhos seguidos com folga (o 1 pedia 20 e 0,90, e
          * contava o desenho inteiro como pixels: previa errado para cima e ficava abaixo do que cabia); desce como o 1 */
         static double cpx, lastMs;
-        const double F = gx_hr_fixo_ms;
+        double F = hr_fixo(ms);
         const double px = (double)k_lvW[g_lv] * k_lvW[g_lv] * 0.75;
         static int nBig;
         double c, best;
@@ -1017,6 +1037,9 @@ void gx_hr_pass_end(double ms) {
             /* clock automatico: sobe antes de a resolucao descer; desce so com a imagem na maxima */
             const double k = port_clk_draw(ms, g_ema, spike2, g_lv <= lvMax, gx_hr_alvo);
             if (k != 1.0) {
+                if (gx_hr_fixo_ms <= 0) {
+                    F *= k; /* (a parte fixa tambem muda com o clock) */
+                }
                 cpx = g_ema * k > F ? (g_ema * k - F) / px : 0.0;
                 lastMs *= k;
                 g_ema *= k;

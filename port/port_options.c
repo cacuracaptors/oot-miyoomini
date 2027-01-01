@@ -192,7 +192,7 @@ extern int gx_tex_prefilter;    /* port/gfx/gfx_fast.inc: filtro de textura pre-
 extern int gx_sort_opaque, gx_sort_chunk, gx_ge_on;      /* port/gfx/gfx_fast.inc: opacos do mais perto para o mais longe */
 extern int port_opt_hd_logo;    /* port/gfx/gfx_hd.c: logo da abertura com as texturas novas (texturas_hd.pak) */
 extern int gx_hd_filtro;        /* port/gfx/gfx_fast.inc: filtro nas texturas novas */
-extern int gx_menu_320, gx_logo_opaca, gx_logo_320, gx_hr_reducao_sempre, gx_hr_direto, gx_hr_zpontos, gx_ge_alfa, gx_hr_le, gx_hr_ctl2, port_texgen_old, gx_pontilhado, gx_arquivos_320, gx_filtro_exato_perto, gx_filtro_perto_fino, gx_tex_far, gx_ge_pequenas, gx_ge_mudando, gx_bg_ge, gx_tri_lazy; /* port/gfx/gfx_hires.c, gfx_rdp.c */
+extern int gx_menu_320, gx_logo_opaca, gx_logo_320, gx_hr_reducao_sempre, gx_hr_direto, gx_hr_zpontos, gx_ge_alfa, gx_hr_le, gx_hr_ctl2, gx_hr_fixo_ms, port_texgen_old, gx_pontilhado, gx_arquivos_320, gx_filtro_exato_perto, gx_filtro_perto_fino, gx_tex_far, gx_ge_pequenas, gx_ge_mudando, gx_bg_ge, gx_tri_lazy; /* port/gfx/gfx_hires.c, gfx_rdp.c */
 extern int gx_menu_opaco;
 extern int gx_brilho;             /* port/gfx/gfx_rdp.c: brilho (gamma) */        /* port/gfx/gfx_rdp.c: menu de pausa sem transparencia */
 extern int gx_ge_texto, gx_texto_320_opt;          /* port/gfx/gfx_ge.c: caixa de texto pelo acelerador */
@@ -719,6 +719,8 @@ static const struct {
       "1 = without the Lens of Truth, fake walls (Bottom of the Well, Shadow Temple) are drawn before the room, so what they hide is skipped (default), 0 = after it, like the original (testing)" },
     { "Diagnostics", "small_triangles", "", &gx_tiny,
       "N = triangles up to N pixels wide (characters are made of them) have their own drawing code (default 16, the maximum), 0 = drawn like the others (testing)" },
+    { "Diagnostics", "fixed_draw_ms", "", &gx_hr_fixo_ms,
+      "dynamic resolution: the part of the drawing time that does not change with the resolution. 0 = worked out from the number of triangles (default), N = always N ms (3 = as before; testing)" },
     { "Diagnostics", "texture_steps", "", &gx_tex_lin,
       "1 = texture perspective is computed every 8 pixels where the difference cannot be seen (default), 0 = at every pixel (testing)" },
     { "Diagnostics", "whole_triangle", "", &gx_tri_whole,
@@ -1121,6 +1123,7 @@ static const struct {
     { "texture_steps", 1 },
     { "small_triangles", 16 },
     { "fake_walls_first", 1 },
+    { "fixed_draw_ms", 0 },
     { "whole_triangle", 1 },
     { "hidden_stats", 0 },
     { "test_warp", -1 },
