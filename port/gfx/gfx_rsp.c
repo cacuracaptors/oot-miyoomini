@@ -1107,6 +1107,7 @@ int gx_run_dl(uint32_t addr, volatile int *yield) {
                 int len = (int)(w0 & 0xFF) + 1, sft = 32 - (int)((w0 >> 8) & 0xFF) - len;
                 uint32_t mask = (len >= 32) ? 0xFFFFFFFFu : (((1u << len) - 1u) << sft);
                 gx.omL = (gx.omL & ~mask) | (w1 & mask);
+                gx.pipeOk = 0;
                 break;
             }
             case GX_SETOTHERMODE_H: {

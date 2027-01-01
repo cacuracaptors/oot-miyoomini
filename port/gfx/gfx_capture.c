@@ -126,6 +126,7 @@ void gx_cap_load(const GxCapState *c) {
     memcpy(gx.lookat, c->lookat, sizeof c->lookat);
     gx.lightsDirty = 1;
     gx.texDirty = 1;
+    gx.pipeOk = 0;
 }
 
 static void put32(FILE *f, uint32_t v) {

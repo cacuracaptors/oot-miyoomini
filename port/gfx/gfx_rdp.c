@@ -267,6 +267,7 @@ void gx_tex_flush(void) {
     g_epoch++;
     memset(g_hint, 0, sizeof g_hint);
     gx.rtex[0] = gx.rtex[1] = NULL;
+    gx.pipeOk = 0;
 }
 
 /* ------------------------------------------------------------------ leitura da TMEM */
@@ -690,7 +691,6 @@ GxTex *gx_tex_get(int ti) {
 /* chamado antes de cada primitiva: refaz as texturas se algo mudou */
 /* quais (bit 0 = TEXEL0, bit 1 = TEXEL1) (lote 319): reconhecer uma textura le todos os bytes dela na TMEM, e a maioria dos
  * materiais so usa uma; a outra era reconhecida a toa em cada carga (Kakariko: 829 leituras por desenho, 1,3 MB) */
-int gx_tex_only_used = 1; /* opcao textures_used_only */
 void gx_tex_resolve_which(int which) {
     static int have;
     int k;
@@ -1401,6 +1401,7 @@ void gx_bg_rect(uint32_t w1, int copy) {
 
 /* ------------------------------------------------------------------ despacho */
 void gx_rdp_cmd(uint32_t op, uint32_t w0, uint32_t w1) {
+    gx.pipeOk = 0;
     switch (op) {
         case GX_SETCIMG:
             gx.cimg.fmt = (uint8_t)((w0 >> 21) & 7);

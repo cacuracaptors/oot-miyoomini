@@ -296,6 +296,7 @@ typedef struct {
     int hrW, hrH;         /* tamanho dele */
     uint32_t scRaw[4];    /* tesoura como o jogo mandou (1/4 de pixel): x0 y0 x1 y1 */
     int texDirty;
+    int pipeOk; /* (lote 321) nada do estado do material mudou desde o gx_pipe_begin do ultimo triangulo (com texDirty = 0) */
     GxTex *rtex[2];       /* texturas decodificadas das tiles de renderizacao */
     int maxYc, maxYz;     /* ultima linha que cabe na RAM (cor / cor+z): protege contra buffers errados */
     uint32_t tmemGen;     /* muda a cada carga de TMEM / mudanca de tile */
@@ -412,7 +413,7 @@ extern int gx_hr_fixo;                            /* 1 = sempre o tamanho maximo
 int gx_img_size(const void *img, int *w, int *h); /* gfx_hook.c: tamanho de uma imagem intermediaria */
 void gx_tex_resolve(void);
 void gx_tex_resolve_which(int which);
-extern int gx_tex_only_used;
+
 GxTex *gx_tex_get(int tileIndex);
 void gx_tex_flush(void);
 

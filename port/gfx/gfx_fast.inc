@@ -57,7 +57,6 @@ int gx_hz = 1; /* lote 308: pula triangulos inteiros atras do que ja foi pintado
 int gx_tex_lin = 1; /* lote 312: coordenadas da textura em linha reta a cada 8 pixels (opcao texture_steps; replay --sem-linha) */
 int gx_tiny = 16; /* lote 317: triangulos com ate N pontos de largura por tri_tiny (opcao small_triangles; 0 = nao; ate 16) */
 int gx_rec = 1; /* lote 306: materiais comuns em assembly (opcao material_paths; replay --sem-receita) */
-int gx_tri_whole = 1; /* lote 305: desenha o triangulo inteiro numa chamada (opcao whole_triangle; replay --sem-inteiro) */
 /* 1 = mistura do combinador com multiplicador constante 255 vira so o 1o termo (ver fast_build; no maximo 1/255) */
 int gx_cc_aprox = 1;
 /* 1 = multiplicador constante 0 do combinador vira o termo d (exato; ver fast_build) */
@@ -233,7 +232,7 @@ typedef struct {
     /* medicao (opcao hidden_stats): grupos de 8 pixels que passaram pelo teste de z / que sobraram vivos, e a soma
      * por tipo de triangulo desta thread: [0] todos, [1] escondidos inteiros (nenhum grupo vivo), [2] sem linha desta
      * thread ou recusados na montagem, [3] programas fora do caminho fundido (nao contam grupos) */
-    uint32_t mG, mL;
+    uint32_t mL;
     /* (skip_hidden) maior profundidade de cada bloco de 16x16 pixels, no formato da memoria: ver hz_hidden */
     const uint8_t *hzImg;
     const uint8_t *hzOwn;
@@ -245,12 +244,6 @@ typedef struct {
     uint32_t hzN, hzHid;         /* (log) triangulos examinados e pulados */
     uint32_t mQ; /* dos vivos, quantos com a textura em linha reta (sampl_tpl) */
     uint32_t mR; /* dos vivos, quantos pelas receitas em assembly (rec_run) */
-    uint64_t mT[4];
-    uint32_t mN[4], mGs[2], mLs;
-    /* (hidden_stats = 2) por tamanho do triangulo (med_cls), nesta thread, desde que o jogo abriu: tempo e quantos com linha
-     * desta thread [0] e sem nenhuma [1]; linhas pintadas */
-    uint64_t sT[2][8];
-    uint32_t sN[2][8], sL[8];
 } FastCtx;
 
 /* (far_texture_filter) no comeco de cada trabalho: triangulo longe -> a textura sem filtro pronta no ctx (uma vez
@@ -1857,7 +1850,7 @@ static const int16_t *rows_get(const FastTex *u) {
     GxTex *tx = (GxTex *)u->tx;
     const int W = u->modeS == 2 ? u->pcS + 1 : u->pmS + 1, H = u->modeT == 2 ? u->pcT + 1 : u->pmT + 1;
     int16_t *r;
-    int x, y, n = 0;
+    int y, n = 0;
     if (u->pp == NULL || u->pp != tx->pp || W < 4 || H < 2 || W > 1024 || H > 1024) {
         return NULL;
     }
@@ -3458,7 +3451,6 @@ static inline __attribute__((always_inline)) void grp_tpl(const SpanCtx *sc, int
     const FastProg *f = sc->f;
     FastCtx *ctx = sc->ctx;
     uint8x8_t *const R = ctx->R;
-    const GxPrim *p = sc->p;
     const int n = sc->xe - xb + 1 < 8 ? sc->xe - xb + 1 : 8;
     const uint32_t j0 = (uint32_t)(xb - sc->xs);
     const uint8x8_t v255 = vdup_n_u8(255);
@@ -4763,7 +4755,6 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             case 2: nl = zph_tpl(sc, xc, ng, mk, zn, live, 1, 1, 0, 0); break;
             default: nl = zph_tpl(sc, xc, ng, mk, zn, live, 1, 1, 1, 0); break;
         }
-        ctx->mG += (uint32_t)ng; /* (medicao hidden_stats) */
         ctx->mL += (uint32_t)nl;
         if (nl == 0) {
             continue;
@@ -5064,7 +5055,6 @@ static __attribute__((noinline)) int tri_tiny(const SpanCtx *sc, const TriEdges 
             if (!row_mine_t(own, y, band, nb) || !tri_span(g, y, &xs, &xe)) {
                 continue;
             }
-            ctx->mG += (uint32_t)((xe - xs + 8) >> 3);
             for (gi = 0; gi < ng; gi++) {
                 const int xb = X0 + 8 * gi;
                 uint8_t *const c = f->cimg + (size_t)y * stride + (size_t)xb * 2u;
@@ -6073,7 +6063,7 @@ static uint32_t prog_opts(void) {
     const int o[] = { gx_a0_skip, gx_agua_meia, gx_cc_alias, gx_cc_aprox, gx_cc_fold, gx_ceu_mistura, gx_corte, gx_dobra_comb,
                       gx_filtro_exato_perto, gx_fused, gx_hd_filtro, gx_hd_perto, gx_hd_use, gx_mistura_desliza, gx_mistura_meia,
                       gx_pontilhado, gx_recorte_meia, gx_tex_far, gx_tex_prefilter, gx_filtro_perto_fino, gx_rec, gx_fmemo,
-                      gx_tex_only_used, gx_prog_keep, gx_zskip };
+                      gx_prog_keep, gx_zskip };
     uint32_t h = 2166136261u;
     unsigned i;
     for (i = 0; i < sizeof o / sizeof o[0]; i++) {
@@ -6265,22 +6255,48 @@ static uint32_t job_zmin(const GxJob *j) {
     return best <= 0.0f ? 0u : best >= 4.0e9f ? 0xFFFFFFFFu : (uint32_t)best;
 }
 
-static int sort_cmp(const void *a, const void *b) {
-    const uint64_t ka = *(const uint64_t *)a, kb = *(const uint64_t *)b;
-    return ka < kb ? -1 : ka > kb;
+/* (lote 321) intercalacao, em vez da qsort da libc: sem chamada por comparacao nem memcpy por elemento. Chaves unicas */
+static uint64_t g_sortTmp[JOB_CAP];
+static void sort_keys(int n) {
+    uint64_t *a = g_sortKey, *b = g_sortTmp, *t;
+    int w, i;
+    for (i = 0; i < n; i += 8) { /* blocos de 8 por insercao */
+        const int e = i + 8 < n ? i + 8 : n;
+        int k;
+        for (k = i + 1; k < e; k++) {
+            const uint64_t v = a[k];
+            int j = k;
+            while (j > i && a[j - 1] > v) {
+                a[j] = a[j - 1];
+                j--;
+            }
+            a[j] = v;
+        }
+    }
+    for (w = 8; w < n; w *= 2) {
+        for (i = 0; i < n; i += 2 * w) {
+            const int m = i + w < n ? i + w : n, e = i + 2 * w < n ? i + 2 * w : n;
+            int p = i, q = m, o = i;
+            while (p < m && q < e) {
+                b[o++] = a[p] <= a[q] ? a[p++] : a[q++];
+            }
+            while (p < m) b[o++] = a[p++];
+            while (q < e) b[o++] = a[q++];
+        }
+        t = a;
+        a = b;
+        b = t;
+    }
+    if (a != g_sortKey) {
+        memcpy(g_sortKey, a, (size_t)n * sizeof *a);
+    }
 }
 
 /* medicao por tamanho de triangulo (hidden_stats = 2) */
-extern int gx_hidden_stats;
 static uint64_t fast_now_ns(void);
-static uint8_t g_medCls[JOB_CAP]; /* tamanho de cada triangulo da fila (escrito antes de publicar) */
-static int g_medCur;
-static uint64_t g_medClose; /* tempo ordenando e publicando os opacos (run_close) */
-static uint32_t g_medCloseN;
 
 static void run_close(void) {
     const int from = g_runFrom;
-    const uint64_t mt0 = gx_hidden_stats == 2 && from >= 0 ? fast_now_ns() : 0;
     int n, i;
     if (from < 0) {
         return;
@@ -6292,7 +6308,7 @@ static void run_close(void) {
         for (i = 0; i < n; i++) {
             g_sortKey[i] = (uint64_t)job_zmin(&g_jobs[from + i]) << 16 | (uint64_t)(from + i);
         }
-        qsort(g_sortKey, (size_t)n, sizeof(uint64_t), sort_cmp);
+        sort_keys(n);
         for (i = 0; i < n; i++) {
             g_ord[from + i] = (uint16_t)(g_sortKey[i] & 0xFFFFu);
         }
@@ -6300,10 +6316,6 @@ static void run_close(void) {
     batch_publish();
     if (n > 1) {
         wake_helper(); /* o lote inteiro ficou pronto de uma vez: acorda a auxiliar ja */
-    }
-    if (mt0 != 0) {
-        g_medClose += fast_now_ns() - mt0;
-        g_medCloseN++;
     }
 }
 
@@ -6472,6 +6484,10 @@ static int bg_pre(const FastProg *f, int useZ, int ys, int ye) {
  * por pixel na tela (derivadas de S/q e T/q). Se em algum vertice um texel ocupa gx_hd_perto pixels ou mais,
  * o triangulo usa a versao com filtro leve (e a tabela filtrada da textura e feita agora, na thread que
  * monta a fila: as que desenham so leem). */
+/* (fmaxf era uma chamada da biblioteca: 16 por triangulo) */
+static inline float fmax2(float a, float b) {
+    return a > b ? a : b;
+}
 static int hd_close(const GxPrim *p, FastProg *f, const TriEdges *g) {
     const float lim = gx_hd_perto > 0 ? 32.0f / (float)gx_hd_perto : 0.0f; /* em 1/32 de texel por pixel */
     const float limX = gx_filtro_exato_perto > 0 ? 32.0f / (float)gx_filtro_exato_perto : 0.0f; /* (filtro exato) */
@@ -6482,19 +6498,20 @@ static int hd_close(const GxPrim *p, FastProg *f, const TriEdges *g) {
     for (v = 0; v < 3 && !close; v++) {
         const float fx = g->px[v] - p->fx0, fy = g->py[v] - p->fy0;
         const float q = p->f0[2] + p->fdx[2] * fx + p->fdy[2] * fy;
-        float s, t, ds, dt;
+        float s, t, ds, dt, iq;
         if (fabsf(q) < 1e-12f) {
             continue;
         }
-        s = (p->f0[0] + p->fdx[0] * fx + p->fdy[0] * fy) / q;
-        t = (p->f0[1] + p->fdx[1] * fx + p->fdy[1] * fy) / q;
-        ds = fmaxf(fabsf((p->fdx[0] - s * p->fdx[2]) / q), fabsf((p->fdy[0] - s * p->fdy[2]) / q));
-        dt = fmaxf(fabsf((p->fdx[1] - t * p->fdx[2]) / q), fabsf((p->fdy[1] - t * p->fdy[2]) / q));
+        iq = 1.0f / q;
+        s = (p->f0[0] + p->fdx[0] * fx + p->fdy[0] * fy) * iq;
+        t = (p->f0[1] + p->fdx[1] * fx + p->fdy[1] * fy) * iq;
+        ds = fmax2(fabsf((p->fdx[0] - s * p->fdx[2]) * iq), fabsf((p->fdy[0] - s * p->fdy[2]) * iq));
+        dt = fmax2(fabsf((p->fdx[1] - t * p->fdx[2]) * iq), fabsf((p->fdy[1] - t * p->fdy[2]) * iq));
         for (k = 0; k < 2; k++) {
-            if (f->sampnF[k] != NULL && fmaxf(ds * f->tF[k].scaleS, dt * f->tF[k].scaleT) < (f->fExact[k] ? limX : lim)) {
+            if (f->sampnF[k] != NULL && fmax2(ds * f->tF[k].scaleS, dt * f->tF[k].scaleT) < (f->fExact[k] ? limX : lim)) {
                 close = 1;
             }
-            if (far && f->sampnP[k] != NULL && fmaxf(ds * f->t[k].scaleS, dt * f->t[k].scaleT) <= limFar) {
+            if (far && f->sampnP[k] != NULL && fmax2(ds * f->t[k].scaleS, dt * f->t[k].scaleT) <= limFar) {
                 far = 0;
             }
         }
@@ -6553,9 +6570,6 @@ static void batch_tri(const GxPrim *p, const TriEdges *g) {
             fl |= c == 1 ? JOBF_HDF : (c == 2 ? JOBF_FAR : 0);
         }
         j = batch_push(JOB_TRI);
-        if (gx_hidden_stats == 2) {
-            g_medCls[g_nJobs - 1] = (uint8_t)g_medCur;
-        }
         j->flags = fl;
         j->prog = prog;
         if (&j->P != p) {
@@ -6946,49 +6960,6 @@ static void run_bg(FastCtx *ctx, int band, int nb, const GxJob *e) {
     }
 }
 
-/* medicao (opcao hidden_stats, Diagnostics): quanto do desenho vai em triangulos que acabam inteiros atras do que ja
- * estava na tela (nenhum grupo de 8 pixels passa no teste de z): a montagem e as leituras do z deles sao o que um
- * teste de z por blocos pouparia. Cada triangulo e medido com o relogio (custa um pouco: so para medir). */
-int gx_hidden_stats = 0;
-static uint64_t fast_now_ns(void);
-static void hid_print(void) {
-    static uint64_t last;
-    static unsigned flushes;
-    const uint64_t now = fast_now_ns();
-    uint64_t t[4] = { 0, 0, 0, 0 };
-    uint32_t n[4] = { 0, 0, 0, 0 }, g[2] = { 0, 0 }, l = 0;
-    int c, k;
-    flushes++;
-    if (last == 0) {
-        last = now;
-    }
-    if (now - last < 3000000000ull) {
-        return;
-    }
-    for (c = 0; c < 2; c++) {
-        for (k = 0; k < 4; k++) {
-            t[k] += g_ctx[c].mT[k];
-            n[k] += g_ctx[c].mN[k];
-            g_ctx[c].mT[k] = 0;
-            g_ctx[c].mN[k] = 0;
-        }
-        g[0] += g_ctx[c].mGs[0];
-        g[1] += g_ctx[c].mGs[1];
-        l += g_ctx[c].mLs;
-        g_ctx[c].mGs[0] = g_ctx[c].mGs[1] = g_ctx[c].mLs = 0;
-    }
-    fprintf(stderr,
-            "[oculto] %.1f s, %u desenhos | triangulos (por thread) %u em %.0f ms | escondidos inteiros %u (%.0f%%) em "
-            "%.0f ms (%.1f%% do tempo), %u grupos | sem linha/recusados %u em %.0f ms | fora do fundido %u em %.0f ms | "
-            "grupos de 8 px: %u testados, %u mortos (%.0f%%), dos mortos %.0f%% em triangulos escondidos inteiros\n",
-            (double)(now - last) / 1e9, flushes, n[0], (double)t[0] / 1e6, n[1], n[0] ? 100.0 * n[1] / n[0] : 0.0,
-            (double)t[1] / 1e6, t[0] ? 100.0 * (double)t[1] / (double)t[0] : 0.0, g[1], n[2], (double)t[2] / 1e6, n[3],
-            (double)t[3] / 1e6, g[0], g[0] - l, g[0] ? 100.0 * (g[0] - l) / g[0] : 0.0,
-            g[0] - l ? 100.0 * g[1] / (g[0] - l) : 0.0);
-    last = now;
-    flushes = 0;
-}
-
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 /* ---- lote 308: triangulos escondidos ----
  * No Fundo do Poco, 20% do tempo de pintura (ate 38%) ia para triangulos que ninguem ve, atras das paredes ja pintadas.
@@ -7105,21 +7076,13 @@ static int hz_hidden(FastCtx *ctx, const GxJob *j, const FastProg *f, const uint
 
 static void run_jobs(FastCtx *ctx, int band, int nb, int i0, int i1) {
     int i, y;
-    const int med = gx_hidden_stats;
     for (i = i0; i < i1; i++) {
         const GxJob *j = &g_jobs[g_ord[i]];
         const uint8_t *own;
-        uint64_t mt0 = 0;
-        uint32_t mg0 = 0, ml0 = 0;
         steal_check(ctx, band, nb, i);
         own = ctx->own ? ctx->own : g_own;
         if (j->flags & JOBF_DEFER) {
             continue;
-        }
-        if (med && j->kind == JOB_TRI) {
-            mt0 = fast_now_ns();
-            mg0 = ctx->mG;
-            ml0 = ctx->mL;
         }
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
         if (gx_hz) {
@@ -7152,7 +7115,7 @@ static void run_jobs(FastCtx *ctx, int band, int nb, int i0, int i1) {
                     break;
                 }
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-                if (f->fused && gx_tri_whole && gx_spanspec && !gx_pld && f->lskip == NULL) {
+                if (f->fused && gx_spanspec && !gx_pld && f->lskip == NULL) {
                     if (!f->dead) {
                         g_triFused[(f->fblm * 2 + (f->needMem ? 1 : 0)) & 7](&j->P, f, ctx, &j->g, own, band, nb);
                     }
@@ -7240,35 +7203,8 @@ static void run_jobs(FastCtx *ctx, int band, int nb, int i0, int i1) {
             }
         }
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    feito:
+    feito:;
 #endif
-        if (med && j->kind == JOB_TRI) {
-            const uint64_t dt = fast_now_ns() - mt0;
-            const uint32_t dg = ctx->mG - mg0, dl = ctx->mL - ml0;
-            const int k = dg != 0 ? (dl == 0 ? 1 : 0) : g_progs[j->prog].fused ? 2 : 3;
-            ctx->mT[0] += dt;
-            ctx->mN[0]++;
-            if (k != 0) {
-                ctx->mT[k] += dt;
-                ctx->mN[k]++;
-            }
-            ctx->mGs[0] += dg;
-            ctx->mLs += dl;
-            if (k == 1) {
-                ctx->mGs[1] += dg;
-            }
-            if (med == 2) {
-                const int c = g_medCls[g_ord[i]];
-                uint32_t nl = 0;
-                for (y = j->g.ys; y <= j->g.ye; y++) {
-                    int xs, xe;
-                    nl += row_mine_t(own, y, band, nb) && tri_span(&j->g, y, &xs, &xe);
-                }
-                ctx->sT[nl == 0][c] += dt;
-                ctx->sN[nl == 0][c]++;
-                ctx->sL[c] += nl;
-            }
-        }
     }
     ctx->covW = 0;
 }
@@ -7527,155 +7463,6 @@ static void crack_fill(void) {
     }
 }
 
-/* ---- hidden_stats = 2: quanto custa cada triangulo, por tamanho (pontos na tela) ----
- * Na thread do desenho: preparar (vertices -> gradientes e arestas) e por na fila; nas duas: pintar, contando a parte dos
- * triangulos que a thread so percorre sem ter linha nenhuma. Os totais valem desde que o jogo abriu; a tabela sai no log a
- * cada 10 s. O custo do proprio relogio e medido no comeco e descontado. So para medir: o jogo fica um pouco mais lento. */
-#define MED_NC 7
-static const char *const k_medNm[MED_NC] = { "nenhum", "1-16", "17-64", "65-256", "257-1024", "1025-4096", "4097+" };
-static uint64_t g_medPrep[MED_NC], g_medFila[MED_NC], g_medPipe, g_medProg, g_medRec;
-static uint32_t g_medN[MED_NC], g_medProgN, g_medRecN, g_medFora;
-static uint64_t g_medPx[MED_NC];
-static double g_medClk;
-
-static void med_draw_tri(const GxVtx *a, const GxVtx *b, const GxVtx *c) {
-    const unsigned gen0 = g_flushGen;
-    GxPrim *P;
-    TriEdges *G;
-    TriRaw R;
-    uint64_t t0, t1, t2, t3, t4, cl0;
-    long px = 0;
-    int y, k, ok, novo;
-    t0 = fast_now_ns();
-    gx_pipe_begin();
-    gx.drawKind = 'T';
-    t1 = fast_now_ns();
-    tri_raw(&R, a, b, c);
-    fast_slot(&P, &G);
-    ok = tri_setup(&R, P, G);
-    t2 = fast_now_ns();
-    if (!ok) {
-        if (gen0 == g_flushGen) {
-            g_medPipe += t1 - t0;
-            g_medRec += t2 - t1;
-            g_medRecN++;
-        }
-        return;
-    }
-    for (y = G->ys; y <= G->ye; y++) {
-        int xs, xe;
-        if (tri_span(G, y, &xs, &xe)) {
-            px += xe - xs + 1;
-        }
-    }
-    k = px == 0 ? 0 : px <= 16 ? 1 : px <= 64 ? 2 : px <= 256 ? 3 : px <= 1024 ? 4 : px <= 4096 ? 5 : 6;
-    g_medCur = k;
-    novo = g_progCur < 0 || g_progGen != g_pipeGen; /* (o 1o de cada estado monta o programa) */
-    cl0 = g_medClose;
-    t3 = fast_now_ns();
-    batch_tri(P, G);
-    t4 = fast_now_ns();
-    if (gen0 != g_flushGen) {
-        g_medFora++; /* (a fila foi desenhada no meio: o tempo nao e deste triangulo) */
-        return;
-    }
-    g_medPipe += t1 - t0;
-    g_medPrep[k] += t2 - t1;
-    if (novo) {
-        g_medProg += t4 - t3 - (g_medClose - cl0);
-        g_medProgN++;
-    } else {
-        g_medFila[k] += t4 - t3 - (g_medClose - cl0);
-    }
-    g_medN[k]++;
-    g_medPx[k] += (uint64_t)px;
-}
-
-static double med_net(uint64_t ns, uint32_t n) { /* us, sem o custo do relogio */
-    const double v = (double)ns - (double)n * g_medClk;
-    return v > 0.0 ? v / 1000.0 : 0.0;
-}
-
-/* tempo (us) dos triangulos de ate 64 pontos ate agora, nas duas threads */
-static double med_small(double *all) {
-    double s = 0.0, t = 0.0;
-    int k, c, q;
-    for (k = 0; k < MED_NC; k++) {
-        double v = med_net(g_medPrep[k], g_medN[k]) + med_net(g_medFila[k], g_medN[k]);
-        for (c = 0; c < 2; c++) {
-            for (q = 0; q < 2; q++) {
-                v += med_net(g_ctx[c].sT[q][k], g_ctx[c].sN[q][k]);
-            }
-        }
-        t += v;
-        if (k <= 2) {
-            s += v;
-        }
-    }
-    *all = t;
-    return s;
-}
-
-static void med_flush(void) { /* (fim de cada fila, com as duas threads paradas) */
-    static uint64_t last, first;
-    static double s0, a0;
-    static double fxS[5], fxA[5];
-    static uint32_t fxN[5];
-    static uint64_t fxJ[5];
-    const uint64_t now = fast_now_ns();
-    double s, a;
-    int k, c;
-    if (first == 0) {
-        uint64_t t = now;
-        for (k = 0; k < 2000; k++) {
-            t = fast_now_ns();
-        }
-        g_medClk = (double)(t - now) / 2000.0;
-        first = last = now;
-    }
-    s = med_small(&a);
-    if (g_nJobs >= 64) { /* filas grandes (a cena), por quantidade de triangulos */
-        k = g_nJobs < 500 ? 0 : g_nJobs < 1000 ? 1 : g_nJobs < 1500 ? 2 : g_nJobs < 2000 ? 3 : 4;
-        fxN[k]++;
-        fxJ[k] += (uint64_t)g_nJobs;
-        fxS[k] += s - s0;
-        fxA[k] += a - a0;
-    }
-    s0 = s;
-    a0 = a;
-    if (now - last < 10000000000ull) {
-        return;
-    }
-    last = now;
-    fprintf(stderr, "[tamanho] desde o comeco, %.0f s; relogio %.0f ns; estado %.1f ms, programas novos %u em %.1f ms, "
-                    "recusados na montagem %u em %.1f ms, ordenar/publicar %u em %.1f ms, fora da conta %u\n",
-            (double)(now - first) / 1e9, g_medClk, (double)g_medPipe / 1e6, g_medProgN, (double)g_medProg / 1e6, g_medRecN,
-            med_net(g_medRec, g_medRecN) / 1e3, g_medCloseN, (double)g_medClose / 1e6, g_medFora);
-    for (k = 0; k < MED_NC; k++) {
-        double pt = 0.0, vz = 0.0;
-        uint32_t nv = 0, nl = 0, np = 0;
-        for (c = 0; c < 2; c++) {
-            pt += med_net(g_ctx[c].sT[0][k], g_ctx[c].sN[0][k]);
-            vz += med_net(g_ctx[c].sT[1][k], g_ctx[c].sN[1][k]);
-            np += g_ctx[c].sN[0][k];
-            nv += g_ctx[c].sN[1][k];
-            nl += g_ctx[c].sL[k];
-        }
-        fprintf(stderr, "[tamanho] %-9s n %u pontos %llu | preparar %.1f ms | fila %.1f ms | pintar %.1f ms (%u vezes, %u "
-                        "linhas) | sem linha %.1f ms (%u vezes)\n",
-                k_medNm[k], g_medN[k], (unsigned long long)g_medPx[k], med_net(g_medPrep[k], g_medN[k]) / 1e3,
-                med_net(g_medFila[k], g_medN[k]) / 1e3, pt / 1e3, np, nl, vz / 1e3, nv);
-    }
-    for (k = 0; k < 5; k++) {
-        static const char *const nm[5] = { "64-499", "500-999", "1000-1499", "1500-1999", "2000+" };
-        if (fxN[k]) {
-            fprintf(stderr, "[tamanho] filas de %s trabalhos: %u (media %.0f): ate 64 pontos %.2f ms por fila, todos %.2f ms "
-                            "por fila (nas 2 threads somadas)\n",
-                    nm[k], fxN[k], (double)fxJ[k] / fxN[k], fxS[k] / fxN[k] / 1e3, fxA[k] / fxN[k] / 1e3);
-        }
-    }
-}
-
 void gx_batch_flush(void) {
     if (g_nJobs == 0) {
         return;
@@ -7820,12 +7607,6 @@ void gx_batch_flush(void) {
     }
     if (g_ncrk[0] | g_ncrk[1]) {
         crack_fill();
-    }
-    if (gx_hidden_stats) {
-        hid_print();
-        if (gx_hidden_stats == 2) {
-            med_flush();
-        }
     }
     g_nJobs = 0;
     g_nTgt = 0;

@@ -203,6 +203,7 @@ static struct PipeSig {
 void gx_pipe_begin(void) {
     uint32_t L = gx.omL;
     int k;
+    gx.pipeOk = 0;
     if (!comb.valid || comb.w0 != gx.combW0 || comb.w1 != gx.combW1) {
         comb_decode();
     }
@@ -271,7 +272,7 @@ void gx_pipe_begin(void) {
     {
         struct PipeSig sg;
         /* (modo COPY le a textura sem passar pelo combinador) */
-        const int which = gx_tex_only_used ? (pc.useT0 || pc.cyc == GX_CYC_COPY ? 1 : 0) | (pc.useT1 ? 2 : 0) : 3;
+        const int which = (pc.useT0 || pc.cyc == GX_CYC_COPY ? 1 : 0) | (pc.useT1 ? 2 : 0);
         gx_tex_resolve_which(which);
         memset(&sg, 0, sizeof sg);
         sg.omL = gx.omL;
@@ -1361,8 +1362,6 @@ static int tri_setup(const TriRaw *R, GxPrim *P, TriEdges *G) {
 static void fast_slot(GxPrim **p, TriEdges **g);
 static int fast_ok(void);
 static int fast_tri_lazy(const TriRaw *R);
-static void med_draw_tri(const GxVtx *a, const GxVtx *b, const GxVtx *c); /* (hidden_stats = 2) */
-extern int gx_hidden_stats;
 
 void gx_draw_tri(const GxVtx *a, const GxVtx *b, const GxVtx *c) {
     GxPrim Ploc, *Pp = &Ploc;
@@ -1370,11 +1369,11 @@ void gx_draw_tri(const GxVtx *a, const GxVtx *b, const GxVtx *c) {
     TriRaw R;
     int y;
 
-    if (__builtin_expect(gx_hidden_stats == 2, 0) && fast_ok()) {
-        med_draw_tri(a, b, c);
-        return;
+    /* (lote 321: era refeito a cada triangulo; em Kakariko, 1476 vezes por desenho para 264 mudancas) */
+    if (!gx.pipeOk || gx.texDirty) {
+        gx_pipe_begin();
+        gx.pipeOk = 1;
     }
-    gx_pipe_begin();
     gx.drawKind = 'T';
     if (gx.cimg.addr == NULL) {
         return;
