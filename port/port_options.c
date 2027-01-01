@@ -206,7 +206,7 @@ int port_opt_test_warp = -1;      /* teste: abrir o jogo direto num lugar (numer
 int port_opt_test_warp_adult = 0; /* ...com Link adulto */
 int port_opt_test_warp_hour = -1; /* ...a essa hora do dia (-1 = a do save de teste) */
 int port_opt_test_lens = 0;       /* ...com a Lente da Verdade sempre ligada (teste da issue #5) */
-extern int gx_hz, gx_rec, gx_tri_whole, gx_tex_lin; /* port/gfx/gfx_fast.inc: lote 305 */
+extern int gx_hz, gx_rec, gx_tri_whole, gx_tex_lin, gx_tiny; /* port/gfx/gfx_fast.inc: lote 305 */
 extern int gx_hidden_stats; /* port/gfx/gfx_fast.inc: medicao dos triangulos escondidos no log */
 extern int port_opt_reload_overlays; /* port/ovl_reset.c */
 extern int gx_tex_meia; /* port/gfx/gfx_fast.inc: texturas ampliadas amostradas nos pixels pares */
@@ -717,6 +717,8 @@ static const struct {
       "1 = the most common materials have their own drawing loops (default), 0 = the general loop for everything (testing)" },
     { "Diagnostics", "fake_walls_first", "", &port_opt_fake_walls_first,
       "1 = without the Lens of Truth, fake walls (Bottom of the Well, Shadow Temple) are drawn before the room, so what they hide is skipped (default), 0 = after it, like the original (testing)" },
+    { "Diagnostics", "small_triangles", "", &gx_tiny,
+      "N = triangles up to N pixels wide (characters are made of them) have their own drawing code (default 16, the maximum), 0 = drawn like the others (testing)" },
     { "Diagnostics", "texture_steps", "", &gx_tex_lin,
       "1 = texture perspective is computed every 8 pixels where the difference cannot be seen (default), 0 = at every pixel (testing)" },
     { "Diagnostics", "whole_triangle", "", &gx_tri_whole,
@@ -1117,6 +1119,7 @@ static const struct {
     { "skip_hidden", 1 },
     { "material_paths", 1 },
     { "texture_steps", 1 },
+    { "small_triangles", 16 },
     { "fake_walls_first", 1 },
     { "whole_triangle", 1 },
     { "hidden_stats", 0 },

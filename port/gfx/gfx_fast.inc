@@ -55,6 +55,7 @@ int gx_spanspec = 1;
 int gx_fog_skip = 1;
 int gx_hz = 1; /* lote 308: pula triangulos inteiros atras do que ja foi pintado (opcao skip_hidden; replay --sem-escondidos) */
 int gx_tex_lin = 1; /* lote 312: coordenadas da textura em linha reta a cada 8 pixels (opcao texture_steps; replay --sem-linha) */
+int gx_tiny = 16; /* lote 317: triangulos com ate N pontos de largura por tri_tiny (opcao small_triangles; 0 = nao; ate 16) */
 int gx_rec = 1; /* lote 306: materiais comuns em assembly (opcao material_paths; replay --sem-receita) */
 int gx_tri_whole = 1; /* lote 305: desenha o triangulo inteiro numa chamada (opcao whole_triangle; replay --sem-inteiro) */
 /* 1 = mistura do combinador com multiplicador constante 255 vira so o 1o termo (ver fast_build; no maximo 1/255) */
@@ -223,6 +224,8 @@ typedef struct {
     int lKey, lOk;
     const FastTex *lT[2];
     SampLFn lF[2][2]; /* [textura][meia resolucao] */
+    int lM[2];        /* 0 = sem filtro, 1 = filtro exato, 2 a 4 = tabela (ver g_sampl) */
+    uint32_t mS;      /* dos vivos, quantos por tri_tiny */
     FastTex tP[2];  /* (far_texture_filter) a textura do triangulo longe, feita uma vez por trabalho (far_job) */
     const uint8_t *own; /* dono de cada par de linhas (NULL = g_own); muda quando a principal pega linhas */
     /* medicao (opcao hidden_stats): grupos de 8 pixels que passaram pelo teste de z / que sobraram vivos, e a soma
@@ -576,10 +579,11 @@ static uint64_t g_pmNs0;
 static unsigned g_pmN0;
 int gx_rec_pct(void);
 int gx_lin_pct(void);
+int gx_tiny_pct(void);
 static void gx_hz_print(void);
 void gx_premix_print(void) { /* (no log, junto da resolucao: so o trecho desde a ultima vez) */
-    fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d); %d%% com a textura em linha reta a cada 8 (texture_steps = %d)\n", gx_rec_pct(), gx_rec,
-            gx_lin_pct(), gx_tex_lin);
+    fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d); %d%% com a textura em linha reta a cada 8 (texture_steps = %d); %d%% em triangulos pequenos (small_triangles = %d)\n", gx_rec_pct(), gx_rec,
+            gx_lin_pct(), gx_tex_lin, gx_tiny_pct(), gx_tiny);
     gx_hz_print();
     const unsigned n = g_pmN - g_pmN0;
     if (n) {
@@ -4596,6 +4600,7 @@ static __attribute__((noinline)) void lin_setup(FastCtx *ctx, const FastProg *f)
             return;
         }
         ctx->lT[k] = u;
+        ctx->lM[k] = m;
         ctx->lF[k][0] = g_sampl[m][0][cS][cT];
         ctx->lF[k][1] = g_sampl[m][1][cS][cT];
     }
@@ -4880,6 +4885,250 @@ static inline __attribute__((always_inline)) int span_fog0(const GxPrim *p, int 
     return a0 < 0x8000 && a1 < 0x8000 && a0 > -0x40000000LL && a1 > -0x40000000LL;
 }
 
+/* lote 317: o triangulo pequeno inteiro de uma vez. Os personagens sao feitos de centenas de triangulos com menos de 8 pontos
+ * de largura, e cada linha deles pagava o preparo de um trecho (extremos, z, perspectiva, chamadas) para pintar 2 ou 3
+ * pontos. Aqui o preparo e um so: a caixa do triangulo tem 1 ou 2 grupos de 8, todas as linhas usam as mesmas colunas, e
+ * textura, luz e z andam somando. So materiais opacos de 1 textura x luz (x constante), com teste e gravacao de z: os dos
+ * personagens. Mesmas contas das receitas (rec_run); a textura em linha reta na caixa toda (w quase constante nela).
+ * Devolve 0 se nao serve. */
+static __attribute__((noinline)) int tri_tiny(const SpanCtx *sc, const TriEdges *g, const uint8_t *own, int band, int nb, int y0,
+                                              int X0, int X1, int fogOn) {
+    const GxPrim *const p = sc->p;
+    const FastProg *const f = sc->f;
+    FastCtx *const ctx = sc->ctx;
+    const FastTex *const u = ctx->lT[0];
+    const int ng = X1 - X0 < 8 ? 1 : 2, modo = ctx->lM[0], pfs = modo >= 2 ? modo - 1 : 1;
+    const int cS = u->modeS == 2, cT = u->modeT == 2, ye = g->ye;
+    const int comK = f->rec != REC_T0_SH, corta = f->rec == REC_T0_SH_KA;
+    const uint32_t stride = (uint32_t)f->cwidth * 2u;
+    int32_t sB, tB, sX, tX, sY, tY;
+    int y, k;
+    if (X0 + 8 * ng > (int)f->cwidth) {
+        X0 = (int)f->cwidth - 8 * ng;
+        if (X0 < 0) {
+            return 0;
+        }
+    }
+    {
+        /* textura: valor no meio da caixa e inclinacao (com a perspectiva ali), em 1/256 de 1/32 de texel */
+        const float cx = (float)(X0 + X1 + 1) * 0.5f - p->fx0, cy = (float)(y0 + ye + 1) * 0.5f - p->fy0;
+        const float hx = (float)(X1 - X0 + 1) * 0.5f, hy = (float)(ye - y0 + 1) * 0.5f;
+        float vs = p->f0[0] + p->fdx[0] * cx + p->fdy[0] * cy, vt = p->f0[1] + p->fdx[1] * cx + p->fdy[1] * cy;
+        float gsx = p->fdx[0], gsy = p->fdy[0], gtx = p->fdx[1], gty = p->fdy[1], x0, y0f, e;
+        if (!sc->qOne) {
+            const float q = p->f0[2] + p->fdx[2] * cx + p->fdy[2] * cy;
+            float iq;
+            if (!(q > 1e-9f) || (fabsf(p->fdx[2]) * hx + fabsf(p->fdy[2]) * hy) * 12.0f > q) {
+                return 0;
+            }
+            iq = 1.0f / q;
+            vs *= iq;
+            vt *= iq;
+            gsx = (gsx - vs * p->fdx[2]) * iq;
+            gsy = (gsy - vs * p->fdy[2]) * iq;
+            gtx = (gtx - vt * p->fdx[2]) * iq;
+            gty = (gty - vt * p->fdy[2]) * iq;
+        }
+        x0 = (float)X0 - p->fx0 - cx;
+        y0f = (float)y0 - p->fy0 - cy;
+        e = (vs + gsx * x0 + gsy * y0f) * u->scaleS - u->offS;
+        gsx *= u->scaleS;
+        gsy *= u->scaleS;
+        if (!(fabsf(e) < 4.0e6f) || !(fabsf(gsx) < 65536.0f) || !(fabsf(gsy) < 65536.0f)) {
+            return 0;
+        }
+        sB = (int32_t)floorf(e * 256.0f);
+        sX = (int32_t)(gsx * 256.0f);
+        sY = (int32_t)(gsy * 256.0f);
+        e = (vt + gtx * x0 + gty * y0f) * u->scaleT - u->offT;
+        gtx *= u->scaleT;
+        gty *= u->scaleT;
+        if (!(fabsf(e) < 4.0e6f) || !(fabsf(gtx) < 65536.0f) || !(fabsf(gty) < 65536.0f)) {
+            return 0;
+        }
+        tB = (int32_t)floorf(e * 256.0f);
+        tX = (int32_t)(gtx * 256.0f);
+        tY = (int32_t)(gty * 256.0f);
+    }
+    {
+        const int32x4_t lan = vld1q_s32(k_ident);
+        const int32x4_t rsX = vmulq_n_s32(lan, sX), rtX = vmulq_n_s32(lan, tX);
+        const uint32_t dz = (uint32_t)p->dx[GXP_Z];
+        const uint32x4_t rz = vmulq_n_u32(vreinterpretq_u32_s32(lan), dz);
+        const int16x8_t loS = vdupq_n_s16(cS ? -1 : -32768), hiS = vdupq_n_s16((int16_t)(cS ? u->pcS : 32767));
+        const int16x8_t loT = vdupq_n_s16(cT ? -1 : -32768), hiT = vdupq_n_s16((int16_t)(cT ? u->pcT : 32767));
+        const int16x8_t mkS = vdupq_n_s16((int16_t)(cS ? -1 : u->pmS)), mkT = vdupq_n_s16((int16_t)(cT ? -1 : u->pmT));
+        const uint32x4_t vpp = vdupq_n_u32((uint32_t)(uintptr_t)(modo >= 2 ? u->pf : u->pp));
+        const uint8x8_t sel0 = vld1_u8(k_wsel[0]), sel1 = vld1_u8(k_wsel[1]), sel2 = vld1_u8(k_wsel[2]), sel3 = vld1_u8(k_wsel[3]);
+        const uint8x8_t lan8 = vld1_u8(k_lane8);
+        const int pw4 = u->pw * 4;
+        uint32_t zb = (uint32_t)(int32_t)(p->c[GXP_Z] + (int64_t)p->dy[GXP_Z] * y0 + (int64_t)p->dx[GXP_Z] * X0) + 128u;
+        uint32x4_t lb; /* luz na coluna X0 (+ 0x8000) */
+        uint32_t l0[4];
+        uint8x8_t dth[4];
+        #pragma GCC unroll 4
+        for (k = 0; k < 4; k++) {
+            l0[k] = (uint32_t)(int32_t)(p->c[k] + (int64_t)p->dy[k] * y0 + (int64_t)p->dx[k] * X0) + 0x8000u;
+            dth[k] = vdup_n_u8(0);
+        }
+        lb = vld1q_u32(l0);
+        if (f->cdith) {
+            extern const uint8_t gx_dith[3][4][4];
+            const unsigned r = 8u * ((unsigned)X0 & 3u);
+            #pragma GCC unroll 4
+            for (k = 0; k < 4; k++) {
+                uint32_t w;
+                memcpy(&w, gx_dith[f->cdith][k], 4);
+                dth[k] = vreinterpret_u8_u32(vdup_n_u32(r ? (w >> r) | (w << (32u - r)) : w));
+            }
+        }
+        for (y = y0; y <= ye; y++, sB += sY, tB += tY, zb += (uint32_t)p->dy[GXP_Z],
+            lb = vaddq_u32(lb, vld1q_u32((const uint32_t *)p->dy))) {
+            int xs, xe, gi;
+            if (!row_mine_t(own, y, band, nb) || !tri_span(g, y, &xs, &xe)) {
+                continue;
+            }
+            ctx->mG += (uint32_t)((xe - xs + 8) >> 3);
+            for (gi = 0; gi < ng; gi++) {
+                const int xb = X0 + 8 * gi;
+                uint8_t *const c = f->cimg + (size_t)y * stride + (size_t)xb * 2u;
+                uint8_t *const z = f->zimg + (size_t)y * stride + (size_t)xb * 2u;
+                uint8x8_t mask, tr, tg, tb, ta;
+                uint16x8_t zraw, znew;
+                if (xe < xb || xs >= xb + 8) {
+                    continue;
+                }
+                mask = vand_u8(vcge_u8(lan8, vdup_n_u8((uint8_t)(xs > xb ? xs - xb : 0))),
+                               vcle_u8(lan8, vdup_n_u8((uint8_t)(xe - xb < 7 ? xe - xb : 7))));
+                {
+                    const uint32_t zg = zb + dz * 8u * (uint32_t)gi;
+                    const int32x4_t vz0 = vreinterpretq_s32_u32(vaddq_u32(vdupq_n_u32(zg), rz));
+                    const int32x4_t vz1 = vreinterpretq_s32_u32(vaddq_u32(vdupq_n_u32(zg + dz * 4u), rz));
+                    const uint16x8_t zh = vcombine_u16(vqshrun_n_s32(vz0, 10), vqshrun_n_s32(vz1, 10));
+                    const uint16x8_t zl = vandq_u16(vreinterpretq_u16_s16(vcombine_s16(vshrn_n_s32(vz0, 8), vshrn_n_s32(vz1, 8))),
+                                                    vdupq_n_u16(3));
+                    const uint16x8_t ez = vminq_u16(vclzq_u16(vmvnq_u16(zh)), vdupq_n_u16(7));
+                    const int16x8_t es = vreinterpretq_s16_u16(vminq_u16(ez, vdupq_n_u16(6)));
+                    znew = vsliq_n_u16(vandq_u16(vorrq_u16(vshlq_u16(zh, vsubq_s16(es, vdupq_n_s16(2))),
+                                                           vshlq_u16(zl, vsubq_s16(es, vdupq_n_s16(4)))),
+                                                 vdupq_n_u16(0x1FFC)),
+                                       ez, 13);
+                    zraw = vreinterpretq_u16_u8(vrev16q_u8(vld1q_u8(z)));
+                    mask = vand_u8(mask, vmovn_u16(vcleq_u16(znew, zraw)));
+                }
+                if (vget_lane_u64(vreinterpret_u64_u8(mask), 0) == 0) {
+                    continue;
+                }
+                ctx->mL++;
+                ctx->mR++;
+                ctx->mQ++;
+                ctx->mS++;
+                {
+                    const int32_t sg = sB + sX * 8 * gi, tg8 = tB + tX * 8 * gi;
+                    const int32x4_t s0 = vaddq_s32(vdupq_n_s32(sg), rsX), s1 = vaddq_s32(vdupq_n_s32(sg + 4 * sX), rsX);
+                    const int32x4_t t0 = vaddq_s32(vdupq_n_s32(tg8), rtX), t1 = vaddq_s32(vdupq_n_s32(tg8 + 4 * tX), rtX);
+                    const int16x8_t s = cS ? vcombine_s16(vqshrn_n_s32(s0, 8), vqshrn_n_s32(s1, 8))
+                                           : vcombine_s16(vshrn_n_s32(s0, 8), vshrn_n_s32(s1, 8));
+                    const int16x8_t t = cT ? vcombine_s16(vqshrn_n_s32(t0, 8), vqshrn_n_s32(t1, 8))
+                                           : vcombine_s16(vshrn_n_s32(t0, 8), vshrn_n_s32(t1, 8));
+                    const int16x8_t a = vandq_s16(vminq_s16(vmaxq_s16(vshrq_n_s16(s, 5), loS), hiS), mkS);
+                    const int16x8_t b = vandq_s16(vminq_s16(vmaxq_s16(vshrq_n_s16(t, 5), loT), hiT), mkT);
+                    uint32_t tx[8] __attribute__((aligned(16)));
+                    if (modo >= 2) {
+                        const int16x8_t um = vdupq_n_s16(1), up = vdupq_n_s16((int16_t)pfs), dn = vdupq_n_s16((int16_t)(pfs - 5));
+                        const int16x8_t low = vdupq_n_s16((int16_t)((1 << pfs) - 1));
+                        const uint16x8_t x = vreinterpretq_u16_s16(vorrq_s16(vshlq_s16(vaddq_s16(a, um), up), vandq_s16(vshlq_s16(s, dn), low)));
+                        const uint16x8_t yy = vreinterpretq_u16_s16(vorrq_s16(vshlq_s16(vaddq_s16(b, um), up), vandq_s16(vshlq_s16(t, dn), low)));
+                        const uint16_t w = (uint16_t)u->pfw;
+                        gather8(vaddq_u32(vpp, vshlq_n_u32(vmlal_n_u16(vmovl_u16(vget_low_u16(x)), vget_low_u16(yy), w), 2)),
+                                vaddq_u32(vpp, vshlq_n_u32(vmlal_n_u16(vmovl_u16(vget_high_u16(x)), vget_high_u16(yy), w), 2)), tx);
+                    } else {
+                        const uint16x8_t ix = vreinterpretq_u16_s16(
+                            vmlaq_n_s16(vaddq_s16(a, vdupq_n_s16((int16_t)(u->pw + 1))), b, (int16_t)u->pw));
+                        const uint32x4_t a0 = vaddq_u32(vpp, vshll_n_u16(vget_low_u16(ix), 2));
+                        const uint32x4_t a1 = vaddq_u32(vpp, vshll_n_u16(vget_high_u16(ix), 2));
+                        if (modo == 0) {
+                            gather8(a0, a1, tx);
+                        } else {
+                            const uint8x8_t v32 = vdup_n_u8(32), v31 = vdup_n_u8(31);
+                            const uint16x8_t rnd = vdupq_n_u16(16);
+                            const uint8x8_t fs = vand_u8(vmovn_u16(vreinterpretq_u16_s16(s)), v31);
+                            const uint8x8_t ft = vand_u8(vmovn_u16(vreinterpretq_u16_s16(t)), v31);
+                            const uint8x8_t sum = vadd_u8(fs, ft), upm = vcge_u8(sum, v32);
+                            const uint8x8_t w00 = vqsub_u8(v32, sum), w11 = vqsub_u8(sum, v32);
+                            const uint8x8_t w10 = vbsl_u8(upm, vsub_u8(v32, ft), fs), w01 = vbsl_u8(upm, vsub_u8(v32, fs), ft);
+                            uint32_t ad[8];
+                            const uint32_t *adp = ad;
+                            uint32_t *op = tx;
+                            int t0_, t1_;
+                            vst1q_u32(ad, a0);
+                            vst1q_u32(ad + 4, a1);
+                            __asm__ __volatile__(SPAIR(0, "s0") SPAIR(8, "s1") SPAIR(16, "s2") SPAIR(24, "s3")
+                                                 : [op] "+r"(op), [t0] "=&r"(t0_), [t1] "=&r"(t1_)
+                                                 : [ad] "r"(adp), [pw4] "r"(pw4), [w00] "w"(w00), [w10] "w"(w10), [w01] "w"(w01),
+                                                   [w11] "w"(w11), [s0] "w"(sel0), [s1] "w"(sel1), [s2] "w"(sel2), [s3] "w"(sel3),
+                                                   [rnd] "w"(rnd)
+                                                 : "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", "d24", "d25", "memory");
+                        }
+                    }
+                    {
+                        const uint8x8x4_t v = vld4_u8((const uint8_t *)tx);
+                        tr = v.val[0];
+                        tg = v.val[1];
+                        tb = v.val[2];
+                        ta = v.val[3];
+                    }
+                }
+                if (corta) {
+                    mask = vand_u8(mask, vtst_u8(ta, vdup_n_u8(0xE0)));
+                }
+                {
+                    /* luz: 9.7 por canal, como RA_SH */
+                    const uint32x4_t lg = gi ? vaddq_u32(lb, vreinterpretq_u32_s32(ctx->rk.step)) : lb;
+                    const int16x4_t l9 = vqshrn_n_s32(vreinterpretq_s32_u32(lg), 9);
+                    tr = vrshrn_n_u16(vmull_u8(tr, vqshrun_n_s16(vqaddq_s16(vdupq_lane_s16(l9, 0), ctx->rk.shO[0]), 7)), 8);
+                    tg = vrshrn_n_u16(vmull_u8(tg, vqshrun_n_s16(vqaddq_s16(vdupq_lane_s16(l9, 1), ctx->rk.shO[1]), 7)), 8);
+                    tb = vrshrn_n_u16(vmull_u8(tb, vqshrun_n_s16(vqaddq_s16(vdupq_lane_s16(l9, 2), ctx->rk.shO[2]), 7)), 8);
+                    if (comK) {
+                        tr = vrshrn_n_u16(vmull_u8(tr, ctx->rk.k[0]), 8);
+                        tg = vrshrn_n_u16(vmull_u8(tg, ctx->rk.k[1]), 8);
+                        tb = vrshrn_n_u16(vmull_u8(tb, ctx->rk.k[2]), 8);
+                    }
+                    if (fogOn) {
+                        /* (neblina * a + cor * (255 - a)) / 255, como RA_FOG */
+                        const uint8x8_t fa = vqshrun_n_s16(vqaddq_s16(vdupq_lane_s16(l9, 3), ctx->rk.shO[3]), 7), na = vmvn_u8(fa);
+                        const uint16x8_t um = vdupq_n_u16(1);
+                        uint16x8_t r = vmlal_u8(vmull_u8(ctx->rk.fog[0], fa), tr, na);
+                        uint16x8_t gg = vmlal_u8(vmull_u8(ctx->rk.fog[1], fa), tg, na);
+                        uint16x8_t b = vmlal_u8(vmull_u8(ctx->rk.fog[2], fa), tb, na);
+                        tr = vshrn_n_u16(vaddq_u16(vsraq_n_u16(r, r, 8), um), 8);
+                        tg = vshrn_n_u16(vaddq_u16(vsraq_n_u16(gg, gg, 8), um), 8);
+                        tb = vshrn_n_u16(vaddq_u16(vsraq_n_u16(b, b, 8), um), 8);
+                    }
+                }
+                {
+                    const uint8x8_t d = dth[y & 3];
+                    const uint16x8_t m16 = vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(mask)));
+                    uint16x8_t v = vshll_n_u8(vqadd_u8(tr, d), 8);
+                    v = vsriq_n_u16(v, vshll_n_u8(vqadd_u8(tg, d), 8), 5);
+                    v = vsriq_n_u16(v, vshll_n_u8(vqadd_u8(tb, d), 8), 10);
+                    v = vorrq_u16(v, vdupq_n_u16(1));
+                    if (!f->cle) {
+                        v = vreinterpretq_u16_u8(vrev16q_u8(vreinterpretq_u8_u16(v)));
+                    }
+                    vst1q_u8(c, vreinterpretq_u8_u16(vbslq_u16(m16, v, vreinterpretq_u16_u8(vld1q_u8(c)))));
+                    vst1q_u8(z, vrev16q_u8(vreinterpretq_u8_u16(vbslq_u16(m16, znew, zraw))));
+                    if (ctx->covW && y < COV_H) {
+                        uint8_t *const cv = g_cov[y] + xb;
+                        vst1_u8(cv, vorr_u8(vld1_u8(cv), mask));
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+
 /* lote 305: o triangulo inteiro numa chamada. Antes, cada linha passava por 4 funcoes e refazia o que so muda de um
  * triangulo para outro (~170 instrucoes por linha, 18 a 23% da pintura em Kakariko e no lago Hylia). */
 static inline __attribute__((always_inline)) void tri_fused_tpl(const GxPrim *p, const FastProg *f, FastCtx *ctx,
@@ -4897,6 +5146,31 @@ static inline __attribute__((always_inline)) void tri_fused_tpl(const GxPrim *p,
         return;
     }
     zsel = span_setup(&sc, p, f, ctx);
+    if ((GS == BLM_COR * 2 || GS == BLM_NEBLINA * 2) && gx_tiny && zsel == 2 && sc.zw && gx_rec && !ctx->recNo && !ctx->covR && !crop &&
+        (f->rec == REC_T0_SH_K || f->rec == REC_T0_SH_KA || f->rec == REC_T0_SH) && p->hasTex && ctx->lOk && gx_tex_lin &&
+        !gx_fast_exact) {
+        /* (lote 317) a caixa do triangulo em pontos da tela */
+        const float a = g->px[0] < g->px[1] ? g->px[0] : g->px[1], b = g->px[0] > g->px[1] ? g->px[0] : g->px[1];
+        int X0 = gx_ceili((a < g->px[2] ? a : g->px[2]) - 0.5f), X1 = gx_ceili((b > g->px[2] ? b : g->px[2]) - 0.5f) - 1;
+        if (X0 < g->sx0) {
+            X0 = g->sx0;
+        }
+        if (X1 > g->sx1) {
+            X1 = g->sx1;
+        }
+        if (X1 - X0 < gx_tiny) {
+            int fogOn = GS == BLM_NEBLINA * 2;
+            if (X1 < X0) {
+                return;
+            }
+            if (fogOn && fogt && span_fog0(p, g->ys, X0, X1) && span_fog0(p, ye, X0, X1)) {
+                fogOn = 0;
+            }
+            if (tri_tiny(&sc, g, own, band, nb, g->ys, X0, X1, fogOn)) { /* (da 1a linha, seja de quem for: as 2 threads fazem as mesmas contas) */
+                return;
+            }
+        }
+    }
     for (; y <= ye; y++) {
         int xs, xe;
         if (!row_mine_t(own, y, band, nb) || !tri_span(g, y, &xs, &xe) || (crop && !span_crop(p, f, y, &xs, &xe))) {
@@ -5609,6 +5883,14 @@ int gx_lin_pct(void) {
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
     const double l = (double)g_ctx[0].mL + g_ctx[1].mL;
     return l > 0 ? (int)(100.0 * ((double)g_ctx[0].mQ + g_ctx[1].mQ) / l + 0.5) : 0;
+#else
+    return 0;
+#endif
+}
+int gx_tiny_pct(void) {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const double l = (double)g_ctx[0].mL + g_ctx[1].mL;
+    return l > 0 ? (int)(100.0 * ((double)g_ctx[0].mS + g_ctx[1].mS) / l + 0.5) : 0;
 #else
     return 0;
 #endif
