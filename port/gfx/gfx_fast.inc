@@ -151,6 +151,7 @@ typedef struct {
      * alfa e 0 o pixel fica exatamente como estava, entao ele sai da mascara (sem misturar nem gravar). As partes
      * vazias das texturas transparentes (fumaca, fogo, halos, brilhos) */
     int a0skip;
+    const int16_t *rows; /* (lote 320) onde cada linha da textura 0 comeca e acaba (GxTex.zm); NULL = nao vale */
     /* recorte dos transparentes (lote 125): pixels cuja coordenada de textura cai fora do retangulo dos texels
      * visiveis (com folga) nao mudam a tela; o trecho e encurtado para a parte de dentro. Limites em 1/32 de texel
      * (a mesma escala do amostrador: S * escala - deslocamento) */
@@ -226,6 +227,7 @@ typedef struct {
     SampLFn lF[2][2]; /* [textura][meia resolucao] */
     int lM[2];        /* 0 = sem filtro, 1 = filtro exato, 2 a 4 = tabela (ver g_sampl) */
     uint32_t mS;      /* dos vivos, quantos por tri_tiny */
+    uint32_t mZ, mZn; /* (lote 320) pixels dos transparentes: pulados / conferidos */
     FastTex tP[2];  /* (far_texture_filter) a textura do triangulo longe, feita uma vez por trabalho (far_job) */
     const uint8_t *own; /* dono de cada par de linhas (NULL = g_own); muda quando a principal pega linhas */
     /* medicao (opcao hidden_stats): grupos de 8 pixels que passaram pelo teste de z / que sobraram vivos, e a soma
@@ -580,11 +582,13 @@ int gx_rec_pct(void);
 int gx_lin_pct(void);
 int gx_tiny_pct(void);
 int gx_keep_pct(void);
+int gx_zskip_pct(void);
+extern int gx_zskip;
 extern int gx_prog_keep;
 static void gx_hz_print(void);
 void gx_premix_print(void) { /* (no log, junto da resolucao: so o trecho desde a ultima vez) */
-    fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d); %d%% com a textura em linha reta a cada 8 (texture_steps = %d); %d%% em triangulos pequenos (small_triangles = %d); %d%% dos materiais ja montados (keep_materials = %d)\n", gx_rec_pct(), gx_rec,
-            gx_lin_pct(), gx_tex_lin, gx_tiny_pct(), gx_tiny, gx_keep_pct(), gx_prog_keep);
+    fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d); %d%% com a textura em linha reta a cada 8 (texture_steps = %d); %d%% em triangulos pequenos (small_triangles = %d); %d%% dos materiais ja montados (keep_materials = %d); %d%% dos transparentes pulados (skip_empty = %d)\n", gx_rec_pct(), gx_rec,
+            gx_lin_pct(), gx_tex_lin, gx_tiny_pct(), gx_tiny, gx_keep_pct(), gx_prog_keep, gx_zskip_pct(), gx_zskip);
     gx_hz_print();
     const unsigned n = g_pmN - g_pmN0;
     if (n) {
@@ -616,6 +620,9 @@ static void premix_free(GxTex *m) {
     m->pfBytes = m->pf4Bytes = 0;
     free(m->px);
     free(m->pp);
+    free(m->zm);
+    m->zm = NULL;
+    m->zmN = 0;
     free(m->pf);
     free(m->pf4);
     m->px = m->pp = m->pf = m->pf4 = NULL;
@@ -1776,6 +1783,9 @@ static void tex_pad(FastTex *u) {
             tx->ver = ++gx_tex_ver;
             free(tx->pp);
             tx->pp = NULL;
+            free(tx->zm);
+            tx->zm = NULL;
+            tx->zmN = 0;
             free(tx->pf);
             tx->pf = NULL;
             gx_tex_acct(-(int64_t)tx->pfBytes);
@@ -1835,6 +1845,46 @@ static void tex_pad(FastTex *u) {
     }
     u->pp = tx->pp;
     u->pw = tx->pw;
+}
+
+/* ---- pontas transparentes (lote 320; opcao skip_empty) ----
+ * Na fumaca, no fogo, na poeira e nos claroes, 35 a 60% dos grupos de 8 pixels caem numa parte da textura com alfa 0: a textura
+ * era lida, a cor calculada, a tela lida, misturada e gravada igual. Para cada linha da textura (no formato da copia com borda,
+ * pp), a 1a e a ultima coluna com alfa > 0; o trecho e encurtado antes de comecar (span_rows). Conferir grupo a grupo custava
+ * mais do que poupava. Imagem igual. */
+int gx_zskip = 1;
+static const int16_t *rows_get(const FastTex *u) {
+    GxTex *tx = (GxTex *)u->tx;
+    const int W = u->modeS == 2 ? u->pcS + 1 : u->pmS + 1, H = u->modeT == 2 ? u->pcT + 1 : u->pmT + 1;
+    int16_t *r;
+    int x, y, n = 0;
+    if (u->pp == NULL || u->pp != tx->pp || W < 4 || H < 2 || W > 1024 || H > 1024) {
+        return NULL;
+    }
+    if (tx->zmN != 0) {
+        return tx->zm;
+    }
+    tx->zmN = 2;
+    r = (int16_t *)malloc((size_t)H * 2u * sizeof *r);
+    if (r == NULL) {
+        return NULL;
+    }
+    for (y = 0; y < H; y++) {
+        const uint32_t *const l = u->pp + (size_t)(y + 1) * u->pw + 1;
+        int a = 0, b = W - 1;
+        while (a < W && !(l[a] >> 24)) a++;
+        while (b >= a && !(l[b] >> 24)) b--;
+        r[2 * y] = (int16_t)(a < W ? a : 16384); /* (linha vazia: minimo enorme, maximo negativo) */
+        r[2 * y + 1] = (int16_t)(a < W ? b : -16384);
+        n += a < W ? W - 1 - (b - a) : W;
+    }
+    if (n * 8 < W * H) { /* (menos de 1/8 da textura: nao compensa) */
+        free(r);
+        return NULL;
+    }
+    tx->zm = r;
+    tx->zmN = 1;
+    return r;
 }
 
 /* Filtro de textura pre-calculado (opcao filtro_rapido; ideia do port do Mario Kart 64): cada texel da
@@ -2982,6 +3032,7 @@ static void fused_check(FastProg *f) {
 #endif
     f->fused = ok;
     f->rec = REC_NENHUMA;
+    f->rows = NULL;
     f->recA = RALFA_CONST;
     f->recP = 0;
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -3061,6 +3112,12 @@ static void fused_check(FastProg *f) {
         } else if (mistura && !f->useT[0] && !f->useT[1] && f->kern == KERN_K && f->ac != 3 && f->nfopsA == 0 && rec_alfa(f, 0)) {
             /* (com teste de alfa: a transparencia e a mesma no material todo; se fosse reprovada, f->dead) */
             f->rec = REC_B_K;
+        }
+        /* (o alfa final e o da textura, direto ou vezes outro) */
+        if (gx_zskip && f->rec >= REC_B_SH && f->rec != REC_B_K && f->recP != 2 && f->useT[0] && g_premixTx == NULL &&
+            (f->recA == RALFA_T0A_SH || f->kAcls == KA_T0A || f->kAcls == KA_T0A_K) && f->t[0].tx != NULL &&
+            f->t[0].tx->hdk <= 1 && !f->t[0].hdPoint) {
+            f->rows = rows_get(&f->t[0]);
         }
     }
 #endif
@@ -4089,8 +4146,18 @@ static int span_magnified(const GxPrim *p, const FastProg *f, const float *rowF,
     "vrshrn.i16 d11, q10, #8\n\t"
 
 /* contas so de textura e constantes, feitas nos texels (tx) antes da receita. x * c / 256 com sinal como em cc8 */
-static __attribute__((noinline)) void rec_pre(const FastCtx *ctx, const FastProg *f, int n, const uint8_t *lv, uint8x8_t *mk,
-                                              uint32_t *tx, const uint32_t *tx1) {
+/* (lote 320) lo: os grupos que ficaram com algum alfa > 0, com os texels deles juntos no comeco de tx (os outros nao mudam a tela:
+ * sem ler nem gravar a linha da tela). Devolve quantos */
+#define RP_FICA(T)                                                                                               \
+    vst1_u8((uint8_t *)av, vand_u8((T).val[3], mk[lv[i]]));                                                      \
+    vst4_u8((uint8_t *)(tx + 8 * o), T);                                                                         \
+    lo[o] = lv[i];                                                                                               \
+    o += pula ? (av[0] | av[1]) != 0 : 1
+static __attribute__((noinline)) int rec_pre(const FastCtx *ctx, const FastProg *f, int n, const uint8_t *lv, uint8x8_t *mk,
+                                             uint32_t *tx, const uint32_t *tx1, uint8_t *lo) {
+    const int pula = gx_zskip;
+    uint32_t av[2] __attribute__((aligned(8)));
+    int o = 0;
     const uint8x8_t (*const K)[3] = (const uint8x8_t (*)[3])ctx->kk;
     int i, k;
     if (f->recP == 3) {
@@ -4105,7 +4172,7 @@ static __attribute__((noinline)) void rec_pre(const FastCtx *ctx, const FastProg
                 t.val[3] = vrshrn_n_u16(vmull_u8(t.val[3], ctx->kAv[0]), 8);
             }
             mk[lv[i]] = vand_u8(mk[lv[i]], vcge_u8(t.val[3], lim));
-            vst4_u8((uint8_t *)(tx + 8 * i), t);
+            RP_FICA(t);
         }
     } else if (f->recP == 1) {
         int16x8_t d[3];
@@ -4121,6 +4188,7 @@ static __attribute__((noinline)) void rec_pre(const FastCtx *ctx, const FastProg
                     vreinterpretq_u16_s16(vqrdmulhq_s16(d[k], vreinterpretq_s16_u16(vshll_n_u8(t.val[k], 1)))), K[3][k])));
             }
             vst4_u8((uint8_t *)(tx + 8 * i), t);
+            lo[o++] = lv[i];
         }
     } else {
         /* ((T1 - K) * k + T0 - 0) * (K5 - K6) + K7; alfa ((T1 - k0) * k1 + T0) * k2 */
@@ -4148,9 +4216,10 @@ static __attribute__((noinline)) void rec_pre(const FastCtx *ctx, const FastProg
                 t.val[3] = vrshrn_n_u16(vmull_u8(x, ctx->kAv[2]), 8);
             }
             mk[lv[i]] = vand_u8(mk[lv[i]], vcge_u8(t.val[3], lim));
-            vst4_u8((uint8_t *)(tx + 8 * i), t);
+            RP_FICA(t);
         }
     }
+    return o;
 }
 
 #define RB_T0ASH                                                                                                 \
@@ -4795,10 +4864,14 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             const int nr = xc + 8 * g + 8 > (int)f->cwidth ? nl - 1 : nl;
             if (nr > 0) {
                 ctx->mR += (uint32_t)nr;
+                uint8_t lo[NCH];
+                const uint8_t *lv = live;
+                int nf = nr;
                 if (f->recP) {
-                    rec_pre(ctx, f, nr, live, mk, txb[0], txb[1]);
+                    nf = rec_pre(ctx, f, nr, live, mk, txb[0], txb[1], lo);
+                    lv = lo;
                 }
-                rec_runb(sc, xc, nr, live, mk, txb[0], txb[1], GS == BLM_GERAL * 2 + 1, fog0 || GS == BLM_GERAL * 2 + 1);
+                if (nf > 0) rec_runb(sc, xc, nf, lv, mk, txb[0], txb[1], GS == BLM_GERAL * 2 + 1, fog0 || GS == BLM_GERAL * 2 + 1);
             }
             if (nr == nl) {
                 continue;
@@ -4879,6 +4952,7 @@ static inline __attribute__((always_inline)) int row_mine_t(const uint8_t *own, 
     return nb == 1 || own[(y >> 1) & (OWN_N - 1)] == band;
 }
 static int span_crop(const GxPrim *p, const FastProg *f, int y, int *pxs, int *pxe);
+static int span_rows(FastCtx *ctx, const GxPrim *p, const FastProg *f, int y, int *pxs, int *pxe);
 
 /* a neblina (alfa do sombreamento) e zero no trecho inteiro? (ver gx_span_fused) */
 static inline __attribute__((always_inline)) int span_fog0(const GxPrim *p, int y, int xs, int xe) {
@@ -5137,7 +5211,8 @@ static inline __attribute__((always_inline)) void tri_fused_tpl(const GxPrim *p,
                                                                 const TriEdges *g, const uint8_t *own, int band, int nb,
                                                                 const int GS) {
     SpanCtx sc;
-    const int crop = f->crop && !ctx->covW && !ctx->covR;
+    const int rows = (GS == BLM_NEB_ALFA * 2 + 1 || GS == BLM_GERAL * 2 + 1) && f->rows != NULL && p->hasTex && !ctx->covW && !ctx->covR;
+    const int crop = f->crop && !rows && !ctx->covW && !ctx->covR;
     const int fogt = ((GS >> 1) == BLM_NEBLINA || (GS == BLM_NEB_ALFA * 2 + 1 && f->rec >= REC_B_SH)) && gx_fog_skip;
     int y = g->ys, zsel;
     const int ye = g->ye;
@@ -5175,7 +5250,8 @@ static inline __attribute__((always_inline)) void tri_fused_tpl(const GxPrim *p,
     }
     for (; y <= ye; y++) {
         int xs, xe;
-        if (!row_mine_t(own, y, band, nb) || !tri_span(g, y, &xs, &xe) || (crop && !span_crop(p, f, y, &xs, &xe))) {
+        if (!row_mine_t(own, y, band, nb) || !tri_span(g, y, &xs, &xe) || (crop && !span_crop(p, f, y, &xs, &xe)) ||
+            (rows && !span_rows(ctx, p, f, y, &xs, &xe))) {
             continue;
         }
         span_line_tpl(&sc, zsel, y, xs, xe, fogt && span_fog0(p, y, xs, xe), GS, FCH, 1);
@@ -5288,6 +5364,94 @@ static int span_crop(const GxPrim *p, const FastProg *f, int y, int *pxs, int *p
         if (nxe < *pxe) *pxe = nxe;
     }
     return *pxs <= *pxe;
+}
+
+/* (lote 320) o mesmo com o comeco e o fim de cada linha da textura (rows_get): a uniao das linhas que o trecho atravessa */
+static __attribute__((noinline)) int span_rows(FastCtx *ctx, const GxPrim *p, const FastProg *f, int y, int *pxs, int *pxe) {
+    const FastTex *u = &f->t[0];
+    const int w0 = *pxe - *pxs + 1;
+    const float fy = (float)y - p->fy0, sS = u->scaleS, oS = u->offS, sT = u->scaleT, oT = u->offT;
+    const float a0 = p->f0[0] + p->fdy[0] * fy, a1 = p->f0[1] + p->fdy[1] * fy, a2 = p->f0[2] + p->fdy[2] * fy;
+    const float b0 = p->fdx[0], b1 = p->fdx[1], b2 = p->fdx[2];
+    const float xs = (float)*pxs - p->fx0, xe = (float)*pxe - p->fx0;
+    const int W = u->modeS == 2 ? u->pcS + 1 : u->pmS + 1, H = u->modeT == 2 ? u->pcT + 1 : u->pmT + 1;
+    float s0, s1, t0, t1, lo = (float)*pxs, hi = (float)*pxe;
+    int r, r0, r1, c0 = 16384, c1 = -16384, k;
+    if (w0 < 12) {
+        return 1;
+    }
+    {
+        float i0, i1;
+        const float q0 = a2 + b2 * xs, q1 = a2 + b2 * xe;
+        if (!(q0 > 1e-6f && q1 > 1e-6f)) {
+            return 1;
+        }
+        if (b2 == 0.0f) {
+            i0 = i1 = 1.0f / q0;
+        } else {
+            i0 = 1.0f / q0;
+            i1 = 1.0f / q1;
+        }
+        s0 = (a0 + b0 * xs) * i0 * sS - oS;
+        s1 = (a0 + b0 * xe) * i1 * sS - oS;
+        t0 = (a1 + b1 * xs) * i0 * sT - oT;
+        t1 = (a1 + b1 * xe) * i1 * sT - oT;
+    }
+    if (t1 < t0) {
+        const float t = t0;
+        t0 = t1;
+        t1 = t;
+    }
+    /* dentro de um periodo (1/2 texel de folga nas pontas: a borda repete a 1a e a ultima coluna quando prende) */
+    if (!(s0 >= 0.0f && s1 >= 0.0f && t0 >= 0.0f && s0 < (float)(W * 32) && s1 < (float)(W * 32) && t1 < (float)(H * 32))) {
+        return 1;
+    }
+    r0 = (int)(t0 * (1.0f / 32.0f) - 0.05f);
+    r1 = (int)(t1 * (1.0f / 32.0f) + 0.05f) + 1; /* (o filtro le a linha seguinte) */
+    if (r1 - r0 > 15) {
+        return 1;
+    }
+    for (r = r0; r <= r1; r++) {
+        const int16_t *const q = f->rows + 2 * (r < H ? r : u->modeT == 2 ? H - 1 : r - H);
+        if (q[0] < c0) c0 = q[0];
+        if (q[1] > c1) c1 = q[1];
+    }
+    ctx->mZn += (uint32_t)w0;
+    if (c1 < 0) {
+        ctx->mZ += (uint32_t)w0;
+        return 0;
+    }
+    if (u->modeS != 2 && c0 == 0) {
+        c1 = W; /* (repete: o filtro da ultima coluna le a 1a) */
+    }
+    for (k = 0; k < 2; k++) {
+        /* le as colunas c e c + 1: da c0 - 1 ate a c1 (S*escala - desl >= L, como em span_crop) */
+        const float L = (k ? (float)(c1 + 1) : (float)(c0 - 1)) * 32.0f;
+        float A = a0 * sS - (L + oS) * a2, B = b0 * sS - (L + oS) * b2;
+        if (k) {
+            A = -A;
+            B = -B;
+        }
+        if (B > 1e-9f) {
+            const float x = p->fx0 - A / B;
+            if (x > lo) lo = x;
+        } else if (B < -1e-9f) {
+            const float x = p->fx0 - A / B;
+            if (x < hi) hi = x;
+        } else if (A < 0.0f) {
+            ctx->mZ += (uint32_t)w0;
+            return 0;
+        }
+    }
+    {
+        const int nxs = gx_floori(lo) - 1, nxe = gx_floori(hi) + 2;
+        /* (a textura em linha reta vai de 8 em 8 pixels a partir do comeco do trecho: o comeco novo fica no mesmo passo) */
+        if (nxs > *pxs) *pxs += (nxs - *pxs) & ~7;
+        if (nxe < *pxe) *pxe = nxe;
+    }
+    k = *pxe - *pxs + 1;
+    ctx->mZ += (uint32_t)(w0 - (k > 0 ? k : 0));
+    return k > 0;
 }
 
 static void span_fast_body(const GxPrim *p, const FastProg *f, FastCtx *ctx, int y, int xs, int xe);
@@ -5909,7 +6073,7 @@ static uint32_t prog_opts(void) {
     const int o[] = { gx_a0_skip, gx_agua_meia, gx_cc_alias, gx_cc_aprox, gx_cc_fold, gx_ceu_mistura, gx_corte, gx_dobra_comb,
                       gx_filtro_exato_perto, gx_fused, gx_hd_filtro, gx_hd_perto, gx_hd_use, gx_mistura_desliza, gx_mistura_meia,
                       gx_pontilhado, gx_recorte_meia, gx_tex_far, gx_tex_prefilter, gx_filtro_perto_fino, gx_rec, gx_fmemo,
-                      gx_tex_only_used, gx_prog_keep };
+                      gx_tex_only_used, gx_prog_keep, gx_zskip };
     uint32_t h = 2166136261u;
     unsigned i;
     for (i = 0; i < sizeof o / sizeof o[0]; i++) {
@@ -5939,6 +6103,10 @@ int gx_lin_pct(void) {
 #else
     return 0;
 #endif
+}
+int gx_zskip_pct(void) {
+    const double n = (double)g_ctx[0].mZn + g_ctx[1].mZn;
+    return n > 0 ? (int)(100.0 * ((double)g_ctx[0].mZ + g_ctx[1].mZ) / n + 0.5) : 0;
 }
 int gx_keep_pct(void) {
     const double n = (double)g_pkHit + g_pkMiss;

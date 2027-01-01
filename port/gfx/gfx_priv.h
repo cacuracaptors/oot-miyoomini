@@ -157,6 +157,10 @@ typedef struct GxTex_ {
      * bbKey = key da textura quando foi calculado (0 = ainda nao) */
     int16_t bb[4];
     uint64_t bbKey;
+    /* (lote 320) 1a e ultima coluna com alfa > 0 de cada linha de pp: ver rows_get. zmN: 0 = por fazer, 1 = feito,
+     * 2 = nao compensa */
+    int16_t *zm;
+    int zmN;
     uint32_t ver; /* numero unico, trocado quando a textura nasce e quando pp, pf ou pf4 sao liberados (gfx_fast.inc, prog_find) */
 } GxTex;
 extern uint32_t gx_tex_ver; /* gfx_rdp.c */

@@ -206,7 +206,7 @@ int port_opt_test_warp = -1;      /* teste: abrir o jogo direto num lugar (numer
 int port_opt_test_warp_adult = 0; /* ...com Link adulto */
 int port_opt_test_warp_hour = -1; /* ...a essa hora do dia (-1 = a do save de teste) */
 int port_opt_test_lens = 0;       /* ...com a Lente da Verdade sempre ligada (teste da issue #5) */
-extern int gx_hz, gx_rec, gx_tri_whole, gx_tex_lin, gx_tiny, gx_prog_keep, gx_tex_only_used; /* port/gfx/gfx_fast.inc: lote 305 */
+extern int gx_hz, gx_rec, gx_tri_whole, gx_tex_lin, gx_tiny, gx_prog_keep, gx_tex_only_used, gx_zskip; /* port/gfx/gfx_fast.inc: lote 305 */
 extern int gx_hidden_stats; /* port/gfx/gfx_fast.inc: medicao dos triangulos escondidos no log */
 extern int port_opt_reload_overlays; /* port/ovl_reset.c */
 extern int gx_tex_meia; /* port/gfx/gfx_fast.inc: texturas ampliadas amostradas nos pixels pares */
@@ -721,6 +721,8 @@ static const struct {
       "N = triangles up to N pixels wide (characters are made of them) have their own drawing code (default 16, the maximum), 0 = drawn like the others (testing)" },
     { "Diagnostics", "fixed_draw_ms", "", &gx_hr_fixo_ms,
       "dynamic resolution: the part of the drawing time that does not change with the resolution. 0 = worked out from the number of triangles (default), N = always N ms (3 = as before; testing)" },
+    { "Diagnostics", "skip_empty", "", &gx_zskip,
+      "1 = the fully transparent parts of smoke, fire and other effects are skipped (default), 0 = drawn anyway (testing)" },
     { "Diagnostics", "keep_materials", "", &gx_prog_keep,
       "1 = the drawing setup of each material is kept from one image to the next (default), 0 = made again every time (testing)" },
     { "Diagnostics", "used_textures_only", "", &gx_tex_only_used,
@@ -1129,6 +1131,7 @@ static const struct {
     { "fake_walls_first", 1 },
     { "fixed_draw_ms", 0 },
     { "keep_materials", 1 },
+    { "skip_empty", 1 },
     { "used_textures_only", 1 },
     { "whole_triangle", 1 },
     { "hidden_stats", 0 },

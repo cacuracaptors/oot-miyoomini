@@ -152,6 +152,7 @@ static void tex_free(GxTex *t) {
     }
     free(t->px);
     free(t->pp);
+    free(t->zm);
     free(t->pf);
     free(t->pf4);
     free(t);
