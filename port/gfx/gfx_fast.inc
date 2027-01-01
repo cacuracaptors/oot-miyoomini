@@ -144,7 +144,7 @@ typedef struct {
     uint32_t fzero;             /* entradas de R que ficam zeradas */
     int fblm;                   /* forma do blender (BLM_*) */
     int recA;                   /* RALFA_* */
-    int recP;                   /* conta feita na textura antes da receita (ver rec_pre): 1 = KK_T0; 2 = TKT_KKK e TT_K */
+    int recP;                   /* conta feita na textura antes da receita (ver rec_pre): 1 = KK_T0; 2 = TKT_KKK e TT_K; 3 = cor lisa */
     int rec;                    /* receita em assembly (REC_*, ver rec_run); 0 = caminho geral */
     /* 1 = a ultima mistura e (cor * a + memoria * (1 - a)) com o alfa da entrada, sem pontilhado nem gravar z: onde o
      * alfa e 0 o pixel fica exatamente como estava, entao ele sai da mascara (sem misturar nem gravar). As partes
@@ -3038,7 +3038,12 @@ static void fused_check(FastProg *f) {
                    rec_alfa(f, 1)) {
             f->recA = f->kAcls == KA_T0A ? RALFA_T0A : f->kAcls == KA_T0A_K ? RALFA_T0A_K : rec_alfa(f, 0) ? RALFA_CONST : RALFA_CONTA;
             f->rec = REC_B_T_K;
-        } else if (mistura && !f->ac && f->useT[0] && !f->useT[1] && f->kern == KERN_KK_T0 &&
+        } else if ((mistura || mistura2) && f->ac != 3 && f->useT[0] && !f->useT[1] && f->kern == KERN_K && f->nfopsA == 0 &&
+                   (f->kAcls == KA_T0A || f->kAcls == KA_T0A_K)) {
+            /* cor lisa com a transparencia da textura: asas e brilho da Navi, fadas */
+            f->rec = REC_B_PRE;
+            f->recP = 3;
+        } else if ((mistura || mistura2) && !f->ac && f->useT[0] && !f->useT[1] && f->kern == KERN_KK_T0 &&
                    (f->kAcls == KA_T0A || f->kAcls == KA_T0A_K)) {
             f->rec = REC_B_KK;
         } else if (mistura && !f->useT[0] && !f->useT[1] && f->kern == KERN_K && f->ac != 3 && f->nfopsA == 0 && rec_alfa(f, 0)) {
@@ -4076,7 +4081,21 @@ static __attribute__((noinline)) void rec_pre(const FastCtx *ctx, const FastProg
                                               uint32_t *tx, const uint32_t *tx1) {
     const uint8x8_t (*const K)[3] = (const uint8x8_t (*)[3])ctx->kk;
     int i, k;
-    if (f->recP == 1) {
+    if (f->recP == 3) {
+        const uint8x8_t lim = f->ac == 1 ? ctx->blc[3] : vdup_n_u8(0);
+        const int comK = f->kAcls == KA_T0A_K;
+        for (i = 0; i < n; i++) {
+            uint8x8x4_t t = vld4_u8((const uint8_t *)(tx + 8 * i));
+            t.val[0] = K[0][0];
+            t.val[1] = K[0][1];
+            t.val[2] = K[0][2];
+            if (comK) {
+                t.val[3] = vrshrn_n_u16(vmull_u8(t.val[3], ctx->kAv[0]), 8);
+            }
+            mk[lv[i]] = vand_u8(mk[lv[i]], vcge_u8(t.val[3], lim));
+            vst4_u8((uint8_t *)(tx + 8 * i), t);
+        }
+    } else if (f->recP == 1) {
         int16x8_t d[3];
         #pragma GCC unroll 4
         for (k = 0; k < 3; k++) {

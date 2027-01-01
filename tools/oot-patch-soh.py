@@ -3651,3 +3651,68 @@ patch_file("src/overlays/actors/ovl_Fishing/z_fishing.c", [
      "                gSPDisplayList(POLY_OPA_DISP++, gFishingGroupFishModelDL);\n"
      "                Port_FiCloseChild(); /* port */\n"),
 ])
+
+# port: paredes e pisos falsos (Fundo do Poco, Templo das Sombras) desenhados ANTES da sala (opcao fake_walls_first; lote
+# 314, desconfianca do Regis). O jogo desenha a sala inteira e so depois, como ator, a parede falsa que esconde parte dela:
+# com a parede ja na profundidade, o que fica atras e pulado. So sem a Lente da Verdade (com ela, tudo como no original).
+# Play_Draw reserva 4 comandos vazios antes da cena; BgHakaMegane_Draw monta o desenho a parte e liga num deles.
+patch_file("src/code/z_play.c", [
+    ("paredes falsas antes da sala: lugares",
+     "                Scene_Draw(this);\n",
+     "                { /* port: paredes falsas antes da sala (z_bg_haka_megane.c) */\n"
+     "                    extern Gfx* port_wall_slot[4];\n"
+     "                    s32 portI;\n"
+     "                    for (portI = 0; portI < 4; portI++) {\n"
+     "                        port_wall_slot[portI] = NULL;\n"
+     "                        if (" + O("fake_walls_first") + " && !this->actorCtx.lensActive) {\n"
+     "                            port_wall_slot[portI] = POLY_OPA_DISP++;\n"
+     "                            port_wall_slot[portI]->words.w0 = 0;\n"
+     "                            port_wall_slot[portI]->words.w1 = 0;\n"
+     "                        }\n"
+     "                    }\n"
+     "                }\n"
+     "                Scene_Draw(this);\n"),
+])
+patch_file("src/overlays/actors/ovl_Bg_Haka_Megane/z_bg_haka_megane.c", [
+    ("paredes falsas antes da sala: funcao",
+     "void BgHakaMegane_Draw(Actor* thisx, PlayState* play) {\n    UNUSED",
+     "Gfx* port_wall_slot[4]; /* port: ver z_play.c */\n\n"
+     "/* port: desenha num pedaco a parte e liga no comando reservado antes da sala; 0 = nao ha lugar */\n"
+     "static s32 Port_DrawWallFirst(Actor* thisx, PlayState* play, Gfx* dList) {\n"
+     "    Gfx* slot = NULL;\n"
+     "    Gfx* buf;\n"
+     "    Gfx* save;\n"
+     "    Lights* lights;\n"
+     "    s32 i;\n"
+     "    for (i = 0; i < 4; i++) {\n"
+     "        if (port_wall_slot[i] != NULL) {\n"
+     "            slot = port_wall_slot[i];\n"
+     "            port_wall_slot[i] = NULL;\n"
+     "            break;\n"
+     "        }\n"
+     "    }\n"
+     "    if (slot == NULL) {\n"
+     "        return 0;\n"
+     "    }\n"
+     "    OPEN_DISPS(play->state.gfxCtx, \"port\", 314);\n"
+     "    buf = GRAPH_ALLOC(play->state.gfxCtx, 48 * sizeof(Gfx));\n"
+     "    save = POLY_OPA_DISP;\n"
+     "    POLY_OPA_DISP = buf;\n"
+     "    lights = LightContext_NewLights(&play->lightCtx, play->state.gfxCtx);\n"
+     "    Lights_BindAll(lights, play->lightCtx.listHead,\n"
+     "                   (thisx->flags & ACTOR_FLAG_IGNORE_POINT_LIGHTS) ? NULL : &thisx->world.pos);\n"
+     "    Lights_Draw(lights, play->state.gfxCtx);\n"
+     "    gSPSegment(POLY_OPA_DISP++, 0x06, play->objectCtx.slots[thisx->objectSlot].segment);\n"
+     "    Gfx_DrawDListOpa(play, dList);\n"
+     "    gSPEndDisplayList(POLY_OPA_DISP++);\n"
+     "    POLY_OPA_DISP = save;\n"
+     "    gSPDisplayList(slot, buf);\n"
+     "    CLOSE_DISPS(play->state.gfxCtx, \"port\", 314);\n"
+     "    return 1;\n"
+     "}\n\n"
+     "void BgHakaMegane_Draw(Actor* thisx, PlayState* play) {\n    UNUSED"),
+    ("paredes falsas antes da sala: uso",
+     "    } else {\n        Gfx_DrawDListOpa(play, sDLists[thisx->params]);\n",
+     "    } else if (!Port_DrawWallFirst(thisx, play, sDLists[thisx->params])) { /* port */\n"
+     "        Gfx_DrawDListOpa(play, sDLists[thisx->params]);\n"),
+])
