@@ -54,6 +54,7 @@ int gx_spanspec = 1;
  * exatamente a cor, entao a imagem e a mesma, sem as contas da mistura. A maior parte do que esta perto da camera. */
 int gx_fog_skip = 1;
 int gx_hz = 1; /* lote 308: pula triangulos inteiros atras do que ja foi pintado (opcao skip_hidden; replay --sem-escondidos) */
+int gx_tex_lin = 1; /* lote 312: coordenadas da textura em linha reta a cada 8 pixels (opcao texture_steps; replay --sem-linha) */
 int gx_rec = 1; /* lote 306: materiais comuns em assembly (opcao material_paths; replay --sem-receita) */
 int gx_tri_whole = 1; /* lote 305: desenha o triangulo inteiro numa chamada (opcao whole_triangle; replay --sem-inteiro) */
 /* 1 = mistura do combinador com multiplicador constante 255 vira so o 1o termo (ver fast_build; no maximo 1/255) */
@@ -96,6 +97,7 @@ typedef struct {
 
 typedef void (*SampFn)(const FastTex *u, const float *S, const float *T, uint32_t *out, int n);
 typedef void (*SampNFn)(const FastTex *u, const float *S, const float *T, uint32_t *out, int ng); /* ng grupos de 8 pixels */
+typedef void (*SampLFn)(const FastTex *u, const float *ES, const float *ET, const uint8_t *live, int ng, int nl, uint32_t *out);
 
 typedef struct {
     uint32_t gen;               /* geracao do estado (gx_pipe_begin) para a qual foi montado */
@@ -122,6 +124,8 @@ typedef struct {
     FastTex t[2];
     SampFn samp[2];
     SampNFn sampn[2];
+    SampNFn sampb[2];           /* o sampn quando le a textura direto (sem tabela): so esse tem versao em linha reta */
+    SampLFn sampl[2][2];        /* [textura][meia resolucao] ver sampl_tpl */
     /* textura nova lida pelo texel mais proximo (hdPoint): versao com filtro leve para triangulos em que ela
      * aparece ampliada (perto da camera); NULL = nenhuma. Ver hd_close. */
     FastTex tF[2];
@@ -230,6 +234,7 @@ typedef struct {
     uint32_t hzNext[HZ_H][HZ_W]; /* so vale a pena olhar o bloco de novo a partir deste hzTick */
     uint8_t hzWait[HZ_H][HZ_W];
     uint32_t hzN, hzHid;         /* (log) triangulos examinados e pulados */
+    uint32_t mQ; /* dos vivos, quantos com a textura em linha reta (sampl_tpl) */
     uint32_t mR; /* dos vivos, quantos pelas receitas em assembly (rec_run) */
     uint64_t mT[4];
     uint32_t mN[4], mGs[2], mLs;
@@ -566,9 +571,11 @@ void gx_premix_stats(double *ms, unsigned *n) {
 static uint64_t g_pmNs0;
 static unsigned g_pmN0;
 int gx_rec_pct(void);
+int gx_lin_pct(void);
 static void gx_hz_print(void);
 void gx_premix_print(void) { /* (no log, junto da resolucao: so o trecho desde a ultima vez) */
-    fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d)\n", gx_rec_pct(), gx_rec);
+    fprintf(stderr, "[receita] %d%% dos grupos de pixels pelos caminhos em assembly (material_paths = %d); %d%% com a textura em linha reta a cada 8 (texture_steps = %d)\n", gx_rec_pct(), gx_rec,
+            gx_lin_pct(), gx_tex_lin);
     gx_hz_print();
     const unsigned n = g_pmN - g_pmN0;
     if (n) {
@@ -1987,6 +1994,26 @@ static inline __attribute__((always_inline)) void gather8(uint32x4_t A0, uint32x
  * (8 pixels por instrucao) e espalhados para os 4 canais com vtbl. */
 static const uint8_t k_wsel[4][8] = { { 0, 0, 0, 0, 1, 1, 1, 1 }, { 2, 2, 2, 2, 3, 3, 3, 3 },
                                       { 4, 4, 4, 4, 5, 5, 5, 5 }, { 6, 6, 6, 6, 7, 7, 7, 7 } };
+#define SPAIR(OFS, SEL)                                                              \
+                "ldr %[t0], [%[ad], #" #OFS "]\n\t"                                  \
+                "ldr %[t1], [%[ad], #" #OFS "+4]\n\t"                                \
+                "vld1.32 {d16}, [%[t0]], %[pw4]\n\t"                                 \
+                "vld1.32 {d17}, [%[t1]], %[pw4]\n\t"                                 \
+                "vld1.32 {d18}, [%[t0]]\n\t"                                         \
+                "vld1.32 {d19}, [%[t1]]\n\t"                                         \
+                "vtbl.8 d20, {%P[w00]}, %P[" SEL "]\n\t"                             \
+                "vtbl.8 d21, {%P[w10]}, %P[" SEL "]\n\t"                             \
+                "vtrn.32 d16, d17\n\t"                                               \
+                "vtbl.8 d22, {%P[w01]}, %P[" SEL "]\n\t"                             \
+                "vtbl.8 d23, {%P[w11]}, %P[" SEL "]\n\t"                             \
+                "vtrn.32 d18, d19\n\t"                                               \
+                "vmull.u8 q12, d16, d20\n\t"                                         \
+                "vmlal.u8 q12, d17, d21\n\t"                                         \
+                "vmlal.u8 q12, d18, d22\n\t"                                         \
+                "vmlal.u8 q12, d19, d23\n\t"                                         \
+                "vadd.i16 q12, q12, %q[rnd]\n\t"                                     \
+                "vshrn.i16 d24, q12, #5\n\t"                                         \
+                "vst1.8 {d24}, [%[op]]!\n\t"
 static inline __attribute__((always_inline)) void sampn_tpl(const FastTex *u, const float *restrict S,
                                                             const float *restrict T, uint32_t *restrict out, int ng,
                                                             const int cS, const int cT, const int bil) {
@@ -2047,37 +2074,114 @@ static inline __attribute__((always_inline)) void sampn_tpl(const FastTex *u, co
                 uint32_t *op = out;
                 const int pw4 = pw * 4;
                 int t0, t1;
-#define SPAIR(OFS, SEL)                                                              \
-                "ldr %[t0], [%[ad], #" #OFS "]\n\t"                                  \
-                "ldr %[t1], [%[ad], #" #OFS "+4]\n\t"                                \
-                "vld1.32 {d16}, [%[t0]], %[pw4]\n\t"                                 \
-                "vld1.32 {d17}, [%[t1]], %[pw4]\n\t"                                 \
-                "vld1.32 {d18}, [%[t0]]\n\t"                                         \
-                "vld1.32 {d19}, [%[t1]]\n\t"                                         \
-                "vtbl.8 d20, {%P[w00]}, %P[" SEL "]\n\t"                             \
-                "vtbl.8 d21, {%P[w10]}, %P[" SEL "]\n\t"                             \
-                "vtrn.32 d16, d17\n\t"                                               \
-                "vtbl.8 d22, {%P[w01]}, %P[" SEL "]\n\t"                             \
-                "vtbl.8 d23, {%P[w11]}, %P[" SEL "]\n\t"                             \
-                "vtrn.32 d18, d19\n\t"                                               \
-                "vmull.u8 q12, d16, d20\n\t"                                         \
-                "vmlal.u8 q12, d17, d21\n\t"                                         \
-                "vmlal.u8 q12, d18, d22\n\t"                                         \
-                "vmlal.u8 q12, d19, d23\n\t"                                         \
-                "vadd.i16 q12, q12, %q[rnd]\n\t"                                     \
-                "vshrn.i16 d24, q12, #5\n\t"                                         \
-                "vst1.8 {d24}, [%[op]]!\n\t"
                 __asm__ __volatile__(SPAIR(0, "s0") SPAIR(8, "s1") SPAIR(16, "s2") SPAIR(24, "s3")
                                      : [op] "+r"(op), [t0] "=&r"(t0), [t1] "=&r"(t1)
                                      : [ad] "r"(adp), [pw4] "r"(pw4), [w00] "w"(w00), [w10] "w"(w10), [w01] "w"(w01),
                                        [w11] "w"(w11), [s0] "w"(sel0), [s1] "w"(sel1), [s2] "w"(sel2), [s3] "w"(sel3),
                                        [rnd] "w"(rnd)
                                      : "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", "d24", "d25", "memory");
-#undef SPAIR
             }
         }
     }
 }
+/* lote 312: o mesmo que sampn_tpl, mas a perspectiva so e calculada nas pontas de cada grupo de 8 pixels (ES/ET, ng + 1 pontos);
+ * dentro dele a coordenada anda em linha reta, e as 8 contas cabem em registradores de 16 bits (1/32 de texel). Le so os
+ * grupos vivos. HALF: 4 pontos por grupo, cada um vale para 2 pixels. Quem chama garante que o desvio e pequeno (ver lin) */
+static const int16_t k_lin8[8] = { 0, 4096, 8192, 12288, 16384, 20480, 24576, 28672 };
+static const int16_t k_lin4[8] = { 0, 8192, 16384, 24576, 0, 8192, 16384, 24576 };
+static inline __attribute__((always_inline)) void sampl_ends(const float *E, int n, float esc, float ofs, int preso, int16_t *e, int16_t *d) {
+    const float32x4_t vs = vdupq_n_f32(esc), vo = vdupq_n_f32(ofs);
+    int i;
+    for (i = 0; i <= n; i += 4) {
+        const int32x4_t v = nfloor(vsubq_f32(vmulq_f32(vld1q_f32(E + i), vs), vo));
+        vst1_s16(e + i, preso ? vqmovn_s32(v) : vmovn_s32(v));
+    }
+    for (i = 0; i < n; i += 4) {
+        const int16x4_t a = vld1_s16(e + i), b = vld1_s16(e + i + 1);
+        vst1_s16(d + i, preso ? vqsub_s16(b, a) : vsub_s16(b, a));
+    }
+}
+static inline __attribute__((always_inline)) void sampl_tpl(const FastTex *u, const float *ES, const float *ET, const uint8_t *live,
+                                                            int ng, int nl, uint32_t *restrict out, const int cS, const int cT,
+                                                            const int bil, const int HALF) {
+    const uint32x4_t vpp = vdupq_n_u32((uint32_t)(uintptr_t)u->pp);
+    const int16x8_t mS = vdupq_n_s16((int16_t)(cS ? u->pcS : u->pmS)), mT = vdupq_n_s16((int16_t)(cT ? u->pcT : u->pmT));
+    const int16x8_t m1 = vdupq_n_s16(-1), org = vdupq_n_s16((int16_t)(u->pw + 1)), kl = vld1q_s16(HALF ? k_lin4 : k_lin8);
+    const int pw4 = u->pw * 4;
+    const uint16_t pw = (uint16_t)u->pw;
+    const uint8x8_t v32 = vdup_n_u8(32), v31 = vdup_n_u8(31);
+    const uint16x8_t rnd = vdupq_n_u16(16);
+    const uint8x8_t sel0 = vld1_u8(k_wsel[0]), sel1 = vld1_u8(k_wsel[1]), sel2 = vld1_u8(k_wsel[2]), sel3 = vld1_u8(k_wsel[3]);
+    int16_t es[16], et[16], ds[16], dt[16];
+    int li;
+    sampl_ends(ES, ng, u->scaleS, u->offS, cS, es, ds);
+    sampl_ends(ET, ng, u->scaleT, u->offT, cT, et, dt);
+    for (li = 0; li < nl; li += HALF ? 2 : 1) {
+        const int g = live[li], h = HALF && li + 1 < nl ? live[li + 1] : g;
+        uint32_t ad[8], tmp[8];
+        uint32_t *const o = HALF ? tmp : out + 8 * li;
+        int16x8_t s, t, a, b;
+        uint16x8_t ix;
+        {
+            const int16x8_t s0 = HALF ? vcombine_s16(vld1_dup_s16(es + g), vld1_dup_s16(es + h)) : vld1q_dup_s16(es + g);
+            const int16x8_t t0 = HALF ? vcombine_s16(vld1_dup_s16(et + g), vld1_dup_s16(et + h)) : vld1q_dup_s16(et + g);
+            const int16x8_t is = vqrdmulhq_s16(HALF ? vcombine_s16(vld1_dup_s16(ds + g), vld1_dup_s16(ds + h)) : vld1q_dup_s16(ds + g), kl);
+            const int16x8_t it = vqrdmulhq_s16(HALF ? vcombine_s16(vld1_dup_s16(dt + g), vld1_dup_s16(dt + h)) : vld1q_dup_s16(dt + g), kl);
+            s = cS ? vqaddq_s16(s0, is) : vaddq_s16(s0, is);
+            t = cT ? vqaddq_s16(t0, it) : vaddq_s16(t0, it);
+        }
+        a = vshrq_n_s16(s, 5);
+        b = vshrq_n_s16(t, 5);
+        a = cS ? vminq_s16(vmaxq_s16(a, m1), mS) : vandq_s16(a, mS);
+        b = cT ? vminq_s16(vmaxq_s16(b, m1), mT) : vandq_s16(b, mT);
+        ix = vreinterpretq_u16_s16(vmlaq_n_s16(vaddq_s16(a, org), b, (int16_t)pw));
+        if (!bil) {
+            gather8(vaddq_u32(vpp, vshll_n_u16(vget_low_u16(ix), 2)), vaddq_u32(vpp, vshll_n_u16(vget_high_u16(ix), 2)), o);
+        } else {
+            vst1q_u32(ad, vaddq_u32(vpp, vshll_n_u16(vget_low_u16(ix), 2)));
+            vst1q_u32(ad + 4, vaddq_u32(vpp, vshll_n_u16(vget_high_u16(ix), 2)));
+            {
+                const uint8x8_t fs = vand_u8(vmovn_u16(vreinterpretq_u16_s16(s)), v31);
+                const uint8x8_t ft = vand_u8(vmovn_u16(vreinterpretq_u16_s16(t)), v31);
+                const uint8x8_t sum = vadd_u8(fs, ft), up = vcge_u8(sum, v32);
+                const uint8x8_t w00 = vqsub_u8(v32, sum), w11 = vqsub_u8(sum, v32);
+                const uint8x8_t w10 = vbsl_u8(up, vsub_u8(v32, ft), fs), w01 = vbsl_u8(up, vsub_u8(v32, fs), ft);
+                const uint32_t *adp = ad;
+                uint32_t *op = o;
+                int t0, t1;
+                __asm__ __volatile__(SPAIR(0, "s0") SPAIR(8, "s1") SPAIR(16, "s2") SPAIR(24, "s3")
+                                     : [op] "+r"(op), [t0] "=&r"(t0), [t1] "=&r"(t1)
+                                     : [ad] "r"(adp), [pw4] "r"(pw4), [w00] "w"(w00), [w10] "w"(w10), [w01] "w"(w01),
+                                       [w11] "w"(w11), [s0] "w"(sel0), [s1] "w"(sel1), [s2] "w"(sel2), [s3] "w"(sel3),
+                                       [rnd] "w"(rnd)
+                                     : "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", "d24", "d25", "memory");
+            }
+        }
+        if (HALF) {
+            const uint32x4_t v = vld1q_u32(tmp);
+            const uint32x4x2_t z = vzipq_u32(v, v);
+            vst1q_u32(out + 8 * li, z.val[0]);
+            vst1q_u32(out + 8 * li + 4, z.val[1]);
+            if (li + 1 < nl) {
+                const uint32x4_t w = vld1q_u32(tmp + 4);
+                const uint32x4x2_t y = vzipq_u32(w, w);
+                vst1q_u32(out + 8 * li + 8, y.val[0]);
+                vst1q_u32(out + 8 * li + 12, y.val[1]);
+            }
+        }
+    }
+}
+#define SLFN(bl, hf, cs, ct)                                                                                              \
+    static void sampl_##bl##hf##cs##ct(const FastTex *u, const float *ES, const float *ET, const uint8_t *live, int ng,   \
+                                       int nl, uint32_t *out) {                                                           \
+        sampl_tpl(u, ES, ET, live, ng, nl, out, cs, ct, bl, hf);                                                          \
+    }
+#define SLFN4(bl, hf) SLFN(bl, hf, 0, 0) SLFN(bl, hf, 0, 1) SLFN(bl, hf, 1, 0) SLFN(bl, hf, 1, 1)
+SLFN4(0, 0) SLFN4(0, 1) SLFN4(1, 0) SLFN4(1, 1)
+#define SLTB(bl, hf) { { sampl_##bl##hf##00, sampl_##bl##hf##01 }, { sampl_##bl##hf##10, sampl_##bl##hf##11 } }
+/* [filtro][meia][S preso][T preso] */
+static const SampLFn g_sampl[2][2][2][2] = { { SLTB(0, 0), SLTB(0, 1) }, { SLTB(1, 0), SLTB(1, 1) } };
+
 /* amostra 8*ng pixels pelo filtro pre-calculado: celula = N * (texel + 1) + (fracao >> (5 - pfs)) */
 static inline __attribute__((always_inline)) void sampf_tpl(const FastTex *u, const float *restrict S,
                                                             const float *restrict T, uint32_t *restrict out, int ng,
@@ -2706,7 +2810,7 @@ static void fused_check(FastProg *f) {
     }
     f->pfLate = 0;
     for (k = 0; k < 2; k++) {
-        f->sampn[k] = NULL;
+        f->sampn[k] = f->sampb[k] = NULL;
         f->sampnF[k] = NULL;
         f->sampnP[k] = NULL;
         f->fExact[k] = 0;
@@ -2721,6 +2825,17 @@ static void fused_check(FastProg *f) {
                 ok = 0;
             } else {
                 f->sampn[k] = g_sampn[f->bilerp && !f->t[k].hdPoint ? 1 : 0][f->t[k].modeS == 2][f->t[k].modeT == 2];
+                {
+                    /* (a versao em linha reta faz as contas em 16 bits: textura ate 1023 pontos de lado e 64 mil no total) */
+                    const FastTex *const u = &f->t[k];
+                    const int cS = u->modeS == 2, cT = u->modeT == 2;
+                    const int mS = cS ? u->pcS : u->pmS, mT = cT ? u->pcT : u->pmT, b = f->bilerp && !u->hdPoint ? 1 : 0;
+                    if (mS < 1023 && mT < 1023 && (mT + 2) * u->pw < 65536) {
+                        f->sampb[k] = f->sampn[k];
+                        f->sampl[k][0] = g_sampl[b][0][cS][cT];
+                        f->sampl[k][1] = g_sampl[b][1][cS][cT];
+                    }
+                }
                 /* a agua e outras misturas que deslizam sao refeitas a cada desenho, e a tabela do filtro delas tambem
                  * (lago Hylia: 0,8 ms por desenho). Longe da camera a textura sai sem filtro e de perto com a tabela 4x4:
                  * a tabela principal so e feita se algum triangulo precisar (pfLate, em hd_close) */
@@ -3173,6 +3288,30 @@ static inline __attribute__((always_inline)) void tcph_half_tpl(const SpanCtx *s
         }
         vst1q_f32(S + 4 * li, s);
         vst1q_f32(T + 4 * li, t);
+    }
+}
+
+/* lote 312: S e T nas pontas dos ng grupos (x0, x0 + 8, ...), ng + 1 pontos */
+static inline __attribute__((always_inline)) void tcph_ends(const SpanCtx *sc, float x0, int ng, float *ES, float *ET, const int PERSP) {
+    static const float k_8[4] = { 0.0f, 8.0f, 16.0f, 24.0f };
+    const GxPrim *p = sc->p;
+    const float32x4_t r0 = vdupq_n_f32(sc->rowF[0]), r1 = vdupq_n_f32(sc->rowF[1]), r2 = vdupq_n_f32(sc->rowF[2]);
+    const float32x4_t v32 = vdupq_n_f32(32.0f);
+    float32x4_t fx = vaddq_f32(vdupq_n_f32(x0 - p->fx0), vld1q_f32(k_8));
+    int i;
+    for (i = 0; i <= ng; i += 4) {
+        float32x4_t s = vmlaq_n_f32(r0, fx, p->fdx[0]), t = vmlaq_n_f32(r1, fx, p->fdx[1]);
+        if (PERSP) {
+            const float32x4_t q = vmlaq_n_f32(r2, fx, p->fdx[2]);
+            float32x4_t rq = vrecpeq_f32(q);
+            rq = vmulq_f32(rq, vrecpsq_f32(q, rq));
+            rq = vmulq_f32(rq, vrecpsq_f32(q, rq));
+            s = vmulq_f32(s, rq);
+            t = vmulq_f32(t, rq);
+        }
+        vst1q_f32(ES + i, s);
+        vst1q_f32(ET + i, t);
+        fx = vaddq_f32(fx, v32);
     }
 }
 
@@ -4402,6 +4541,17 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
     const int half = (f->meia2 || (f->meiaAmp && (NOVO ? span_magnified1(p, f, sc->rowF, sc->qOne, xs, xe)
                                                        : span_magnified(p, f, sc->rowF, sc->qOne, xs, xe)))) &&
                      p->hasTex && !gx_fast_exact;
+    /* lote 312: as texturas em linha reta a cada 8 pixels? So se o w muda pouco no grupo: com 1/12, o desvio no meio dele
+     * fica abaixo de 1/6 de pixel */
+    int lin = gx_tex_lin && p->hasTex && !gx_fast_exact && (!useT0 || (f->sampb[0] != NULL && f->sampb[0] == f->sampn[0])) &&
+              (!useT1 || (f->sampb[1] != NULL && f->sampb[1] == f->sampn[1])) &&
+              !(ctx->far && ((useT0 && f->sampnP[0] != NULL) || (useT1 && f->sampnP[1] != NULL))) &&
+              !(ctx->hdF && ((useT0 && f->sampnF[0] != NULL) || (useT1 && f->sampnF[1] != NULL)));
+    if (lin && !sc->qOne) {
+        const float q0 = sc->rowF[2] + p->fdx[2] * ((float)xs - p->fx0), q1 = q0 + p->fdx[2] * (float)(((xe - xs) & ~7) + 9);
+        const float dq = fabsf(p->fdx[2]) * (8.0f * 12.0f);
+        lin = q0 * q1 > 0.0f && fabsf(q0) >= dq && fabsf(q1) >= dq && fabsf(q0) > 1e-9f;
+    }
     for (k = 0; k < 5; k++) {
         sc->base[k] = (uint32_t)(int32_t)(p->c[k] + (int64_t)p->dy[k] * y + (int64_t)p->dx[k] * xs);
     }
@@ -4466,7 +4616,21 @@ static inline __attribute__((always_inline)) void span_line_tpl(SpanCtx *sc, con
             continue;
         }
         /* --- 2. texturas dos grupos vivos --- */
-        if (half) {
+        if (lin && (useT0 || useT1)) {
+            float ES[16], ET[16];
+            if (sc->qOne) {
+                tcph_ends(sc, (float)xc + (half ? 0.5f : 0.0f), ng, ES, ET, 0);
+            } else {
+                tcph_ends(sc, (float)xc + (half ? 0.5f : 0.0f), ng, ES, ET, 1);
+            }
+            ctx->mQ += (uint32_t)nl;
+            if (useT0) {
+                f->sampl[0][half](&f->t[0], ES, ET, live, ng, nl, txb[0]);
+            }
+            if (useT1) {
+                f->sampl[1][half](&f->t[1], ES, ET, live, ng, nl, txb[1]);
+            }
+        } else if (half) {
             /* meia resolucao: 4 pontos de textura por grupo, cada um vale para 2 pixels vizinhos */
             float S[4 * NCH + 8], T[4 * NCH + 8];
             uint32_t tmp[4 * NCH + 8];
@@ -5360,6 +5524,14 @@ int gx_rec_pct(void) {
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
     const double l = (double)g_ctx[0].mL + g_ctx[1].mL;
     return l > 0 ? (int)(100.0 * ((double)g_ctx[0].mR + g_ctx[1].mR) / l + 0.5) : 0;
+#else
+    return 0;
+#endif
+}
+int gx_lin_pct(void) {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const double l = (double)g_ctx[0].mL + g_ctx[1].mL;
+    return l > 0 ? (int)(100.0 * ((double)g_ctx[0].mQ + g_ctx[1].mQ) / l + 0.5) : 0;
 #else
     return 0;
 #endif

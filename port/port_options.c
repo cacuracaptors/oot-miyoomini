@@ -206,7 +206,7 @@ int port_opt_test_warp = -1;      /* teste: abrir o jogo direto num lugar (numer
 int port_opt_test_warp_adult = 0; /* ...com Link adulto */
 int port_opt_test_warp_hour = -1; /* ...a essa hora do dia (-1 = a do save de teste) */
 int port_opt_test_lens = 0;       /* ...com a Lente da Verdade sempre ligada (teste da issue #5) */
-extern int gx_hz, gx_rec, gx_tri_whole; /* port/gfx/gfx_fast.inc: lote 305 */
+extern int gx_hz, gx_rec, gx_tri_whole, gx_tex_lin; /* port/gfx/gfx_fast.inc: lote 305 */
 extern int gx_hidden_stats; /* port/gfx/gfx_fast.inc: medicao dos triangulos escondidos no log */
 extern int port_opt_reload_overlays; /* port/ovl_reset.c */
 extern int gx_tex_meia; /* port/gfx/gfx_fast.inc: texturas ampliadas amostradas nos pixels pares */
@@ -714,6 +714,8 @@ static const struct {
       "1 = triangles fully behind what is already on the screen are skipped whole (default), 0 = tested pixel by pixel (testing)" },
     { "Diagnostics", "material_paths", "", &gx_rec,
       "1 = the most common materials have their own drawing loops (default), 0 = the general loop for everything (testing)" },
+    { "Diagnostics", "texture_steps", "", &gx_tex_lin,
+      "1 = texture perspective is computed every 8 pixels where the difference cannot be seen (default), 0 = at every pixel (testing)" },
     { "Diagnostics", "whole_triangle", "", &gx_tri_whole,
       "1 = each triangle is drawn in one go (default), 0 = row by row, as before (testing)" },
     { "Diagnostics", "hidden_stats", "", &gx_hidden_stats,
@@ -1111,6 +1113,7 @@ static const struct {
     { "frame_trace", 0 },
     { "skip_hidden", 1 },
     { "material_paths", 1 },
+    { "texture_steps", 1 },
     { "whole_triangle", 1 },
     { "hidden_stats", 0 },
     { "test_warp", -1 },
